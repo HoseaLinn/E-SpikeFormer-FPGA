@@ -11,7 +11,7 @@ proc rd {addr} {
     set value [lindex [split [string trim [mrd -force $addr]]] end]
     return [expr "0x$value"]
 }
-connect -url tcp:127.0.0.1:3121
+connect
 configparams force-mem-accesses 1
 targets -set -nocase -filter {name =~ "PSU*"}
 if {[rd 0xA0000008] != 0x56355032 || [rd 0xA000000C] != $expected_build} {

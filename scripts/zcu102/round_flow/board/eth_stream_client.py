@@ -61,9 +61,7 @@ MODEL_PAYLOADS: list[tuple[str, int, int]] = [
     ("bpc.bin", 0x24000000, 13642056),
 ]
 
-DEFAULT_DATASET_ROOTS: list[Path] = [
-    Path(r"D:\Dataset\Spikformer_V5_P24\imagenet50k_payload_f0ffe7ba0b06\chunks"),
-]
+DEFAULT_DATASET_ROOTS: list[Path] = []
 
 
 class EthernetCableDisconnectedError(RuntimeError):
@@ -192,14 +190,19 @@ def _query_host_nics() -> list[dict]:
 
 
 def _is_physical_wired_nic(nic: dict) -> bool:
+    if nic.get("Virtual") is True:
+        return False
     name = str(nic.get("Name", "")).lower()
     desc = str(nic.get("Desc", "")).lower()
     bad_tokens = (
         "vmware",
         "vmnet",
         "vethernet",
+        "virtualbox",
+        "vbox",
         "hyper-v",
         "virtual",
+        "wsl",
         "wi-fi",
         "wifi",
         "wireless",
@@ -210,11 +213,44 @@ def _is_physical_wired_nic(nic: dict) -> bool:
         "tunnel",
         "wintun",
         "tap-",
+        "tun",
+        "tailscale",
+        "zerotier",
+        "wireguard",
+        "nordlynx",
+        "openvpn",
+        "clash",
+        "mihomo",
+        "sing-box",
+        "npcap",
+        "radmin",
+        "hamachi",
+        "docker",
+        "veth",
+        "virbr",
         "loopback",
     )
     if any(tok in name or tok in desc for tok in bad_tokens):
         return False
     return True
+
+
+def _nic_ip_list(nic: dict) -> list[dict]:
+    ips = nic.get("IPs") or []
+    return [ips] if isinstance(ips, dict) else list(ips)
+
+
+def _nic_priority_key(nic: dict, explicit_pc_ip: str | None) -> tuple[int, int]:
+    """Rank active wired NICs: explicit IP match > 169.254.x.y direct link-local > other IPv4 > no IP."""
+    ips = _nic_ip_list(nic)
+    ip_strs = [str(x.get("IPAddress", "")) for x in ips]
+    if explicit_pc_ip and explicit_pc_ip in ip_strs:
+        return (0, 0)
+    if any(ip.startswith("169.254.") for ip in ip_strs):
+        return (1, 0)
+    if ip_strs:
+        return (2, 0)
+    return (3, 0)
 
 
 def choose_neighbor_board_ip(pc_ip_str: str, prefix_len: int) -> str:
@@ -266,29 +302,50 @@ def detect_wired_nic_and_ips(
             ", ".join(f"'{n.get('Desc') or n.get('Name')}' [{n.get('Status')}]" for n in wired)
             or "no wired Ethernet adapter detected"
         )
+        linux_tip = (
+            " On Linux, assign an IPv4 address to the ZCU102 Ethernet interface first "
+            "(e.g. `sudo ip addr add 192.168.102.1/24 dev <iface> && sudo ip link set <iface> up`) "
+            "or pass `--pc-ip <host_ip> --board-ip <board_ip>`."
+            if os.name != "nt"
+            else ""
+        )
         raise EthernetCableDisconnectedError(
             f"No active wired Gigabit Ethernet link detected ({nic_hint}); "
-            "please connect a Gigabit RJ45 cable between the host PC and ZCU102 RJ45 (J73)"
+            f"please connect a Gigabit RJ45 cable between the host PC and ZCU102 RJ45 (J73).{linux_tip}"
         )
 
+    up_wired.sort(key=lambda n: _nic_priority_key(n, explicit_pc_ip))
     chosen = up_wired[0]
-    # Wait up to 6s if Windows link just came Up and IPv4 / APIPA is still settling
-    ips = chosen.get("IPs") or []
+    if len(up_wired) > 1 and not explicit_pc_ip:
+        others = ", ".join(
+            f"{n.get('Name')} ({','.join(str(x.get('IPAddress', '')) for x in _nic_ip_list(n)) or 'no-IP'})"
+            for n in up_wired[1:]
+        )
+        print(
+            f"[INFO] Multiple wired NICs are Up; selected '{chosen.get('Name')}' (others: {others}). "
+            "Pass `--pc-ip <ip> --board-ip <ip>` to select a different interface.",
+            flush=True,
+        )
+
+    # Wait up to 6s if link just came Up and IPv4 / APIPA is still settling
+    ips = _nic_ip_list(chosen)
     t_wait = time.perf_counter()
-    while not ips and (time.perf_counter() - t_wait) < 6.0:
+    while not ips and not explicit_pc_ip and (time.perf_counter() - t_wait) < 6.0:
         time.sleep(0.5)
         for n in _query_host_nics():
             if n.get("Name") == chosen.get("Name"):
                 chosen = n
-                ips = chosen.get("IPs") or []
+                ips = _nic_ip_list(chosen)
                 break
 
-    if isinstance(ips, dict):
-        ips = [ips]
     if not ips and not explicit_pc_ip:
-        raise RuntimeError(
-            f"Wired adapter '{chosen.get('Desc') or chosen.get('Name')}' is Up but has no IPv4 address yet; wait 3s and retry"
+        ifname = chosen.get("Desc") or chosen.get("Name")
+        hint = (
+            f" On Linux, run `sudo ip addr add 192.168.102.1/24 dev {chosen.get('Name')}` or pass `--pc-ip` / `--board-ip`."
+            if os.name != "nt"
+            else " Wait 3s for APIPA (169.254.x.y) or assign a static IPv4 address and retry."
         )
+        raise RuntimeError(f"Wired adapter '{ifname}' is Up but has no IPv4 address yet.{hint}")
 
     pc_ip = explicit_pc_ip or str(ips[0]["IPAddress"])
     prefix_len = int(ips[0].get("PrefixLength", 16)) if ips else 24
@@ -387,6 +444,19 @@ class PackedDatasetReader:
         raise IndexError(f"Failed locating image {img_idx}")
 
 
+def _looks_like_raw_jpeg_dir(root: Path) -> bool:
+    """Return True if `root` looks like a raw ImageNet JPEG directory instead of packed Q6 `.bin` chunks."""
+    if not root.is_dir():
+        return False
+    img_exts = {".jpg", ".jpeg", ".png", ".bmp"}
+    for entry in root.iterdir():
+        if entry.is_file() and entry.suffix.lower() in img_exts:
+            return True
+        if entry.is_dir() and (entry.name in ("val", "ILSVRC2012_img_val") or entry.name.startswith("n0")):
+            return True
+    return False
+
+
 def locate_packed_dataset(total_images: int, explicit_dir: Path | None = None, repo_root: Path | None = None) -> PackedDatasetReader:
     candidates: list[Path] = []
     if explicit_dir is not None:
@@ -396,6 +466,10 @@ def locate_packed_dataset(total_images: int, explicit_dir: Path | None = None, r
         candidates.append(Path(env_dir).resolve())
     if repo_root is not None:
         candidates.append((repo_root / "local_datasets/imagenet50k_chunks").resolve())
+        local_ds = repo_root / "local_datasets"
+        if local_ds.is_dir():
+            for payload_chunks in sorted(local_ds.glob("imagenet50k_payload_*/chunks")):
+                candidates.append(payload_chunks.resolve())
         candidates.append((repo_root / "dataset/chunks").resolve())
     candidates.extend(DEFAULT_DATASET_ROOTS)
 
@@ -407,9 +481,14 @@ def locate_packed_dataset(total_images: int, explicit_dir: Path | None = None, r
             continue
         if not root.is_dir():
             continue
-        bins = sorted(p for p in root.rglob("*.bin") if p.is_file() and p.stat().st_size >= IMAGE_BYTES and p.stat().st_size % IMAGE_BYTES == 0)
-        if not bins:
-            bins = sorted(p for p in root.rglob("*.BIN") if p.is_file() and p.stat().st_size >= IMAGE_BYTES and p.stat().st_size % IMAGE_BYTES == 0)
+        bins = sorted(
+            p
+            for p in root.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() == ".bin"
+            and p.stat().st_size >= IMAGE_BYTES
+            and p.stat().st_size % IMAGE_BYTES == 0
+        )
         file_entries = [(p, p.stat().st_size // IMAGE_BYTES) for p in bins]
         avail = sum(cnt for _p, cnt in file_entries)
         if avail >= total_images:
@@ -420,10 +499,20 @@ def locate_packed_dataset(total_images: int, explicit_dir: Path | None = None, r
         if c10.is_file() and c10.stat().st_size >= total_images * IMAGE_BYTES:
             return PackedDatasetReader([(c10, c10.stat().st_size // IMAGE_BYTES)], total_images, str(c10))
 
+    if explicit_dir is not None and _looks_like_raw_jpeg_dir(explicit_dir.resolve()):
+        raw_p = explicit_dir.resolve()
+        raise FileNotFoundError(
+            f"Directory '{raw_p}' contains raw ImageNet JPEG images rather than pre-packed 200,704-byte Q6 binary chunks.\n"
+            f'Pack them first via:\n  python scripts/dataset/pack_imagenet_val.py --imagenet-val "{raw_p}" --mode eth'
+        )
+
     raise FileNotFoundError(
-        f"Packed ImageNet-1K validation dataset ({total_images:,} images x 200,704 B) not found locally; "
-        "pack ImageNet-1K validation JPEGs via `python scripts/dataset/pack_imagenet_val.py --imagenet-val <dir>` "
-        "or pass `--dataset-dir <chunks_path>`."
+        f"Packed ImageNet-1K validation dataset ({total_images:,} images x 200,704 B) not found locally.\n"
+        "Options:\n"
+        "  1. Quick 10-image zero-dataset hardware smoke test: `python run_eth.py --images 10 --skip-power`\n"
+        "  2. Pack raw ImageNet-1K JPEGs: `python scripts/dataset/pack_imagenet_val.py --imagenet-val <ImageNet_val_dir> --mode eth`\n"
+        "  3. Point to an existing packed chunks folder: `python run_eth.py --dataset-dir <packed_chunks_dir>` "
+        "(or set `SPIKFORMER_DATASET_DIR`)"
     )
 
 

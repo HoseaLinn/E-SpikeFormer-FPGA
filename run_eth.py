@@ -2,9 +2,11 @@
 """One-command launcher for ZCU102 r10s (300.000 MHz) Gigabit Ethernet image-streaming inference.
 
 Usage examples:
+  python run_eth.py --images 10 --skip-power     # Zero-dataset 10-image smoke test (uses built-in weights/campaign10.bin)
   python run_eth.py                              # Full 50,000-image zero-bubble Ethernet streaming + INA226 PL7 power report
   python run_eth.py --images 5000 --skip-power   # Quick 5,000-image subset verification over Gigabit Ethernet
-  python run_eth.py --dataset-dir <chunks_path>  # Specify custom packed ImageNet-1K chunks directory
+  python run_eth.py --dataset-dir <chunks_path>  # Specify custom packed ImageNet-1K chunks directory (or set SPIKFORMER_DATASET_DIR)
+  python run_eth.py --pc-ip 192.168.102.1 --board-ip 192.168.102.10  # Pin explicit host/board IPv4 (recommended on Linux / multi-NIC)
 """
 
 import sys

@@ -61,15 +61,22 @@ def compute_pl_only_summary(summary: dict, pl_rails: list[str]) -> dict:
 
 
 def find_xsct() -> str:
+    vitis_env = os.environ.get("XILINX_VITIS", "")
     candidates = [
         os.environ.get("XSCT_BIN", ""),
         shutil.which("xsct.bat") or "",
         shutil.which("xsct") or "",
-        r"D:\Xilinx\2025.1\Vitis\bin\xsct.bat",
+        str(Path(vitis_env) / "bin/xsct.bat") if vitis_env else "",
+        str(Path(vitis_env) / "bin/xsct") if vitis_env else "",
         r"C:\Xilinx\2025.1\Vitis\bin\xsct.bat",
+        r"D:\Xilinx\2025.1\Vitis\bin\xsct.bat",
         r"D:\App\Xilinx\Vitis_2025.1\2025.1\Vitis\bin\xsct.bat",
         r"C:\Xilinx\Vitis\2025.1\bin\xsct.bat",
         r"D:\Xilinx\Vitis\2025.1\bin\xsct.bat",
+        "/tools/Xilinx/2025.1/Vitis/bin/xsct",
+        "/tools/Xilinx/Vitis/2025.1/bin/xsct",
+        "/opt/Xilinx/2025.1/Vitis/bin/xsct",
+        "/opt/Xilinx/Vitis/2025.1/bin/xsct",
     ]
     for c in candidates:
         if c and Path(c).is_file():

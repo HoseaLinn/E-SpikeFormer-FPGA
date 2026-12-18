@@ -278,7 +278,10 @@ def extract_git_rtl(git_ref: str, dst_root: Path) -> Path:
         check=True,
     )
     with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
-        tf.extractall(path=str(dst_root), filter="data")
+        if sys.version_info >= (3, 12):
+            tf.extractall(path=str(dst_root), filter="data")
+        else:
+            tf.extractall(path=str(dst_root))
     return dst_root
 
 
@@ -337,7 +340,7 @@ def run_cmd(cmd: list[str], cwd: Path, log_path: Path, env: dict[str, str]) -> t
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", required=True, help="Simulation build tag (outputs to build_sim_<tag>)")
+    ap.add_argument("--tag", default="r10s", help="Simulation build tag (outputs to build_sim_<tag>, default: r10s)")
     ap.add_argument("--images", type=int, default=6, help="Campaign image count (1..10)")
     ap.add_argument("--git-ref", default=None, help="Optional git commit/ref to source rtl/ from")
     ap.add_argument("--full-native-dsp", action="store_true", help="Enable ENABLE_FULL_NATIVE_CONV_PRODUCT=1 in tb")

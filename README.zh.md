@@ -1,6 +1,6 @@
 <div align="center">
 
-# E-SpikeFormer-FPGA
+# e-spikeformer-fpga
 
 **面向 Xilinx ZCU102 的 `300.000 MHz` E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.106M` 参数）—— ImageNet-1K Top-1 准确率 `74.04%`，实测吞吐 `238.80–239.27 FPS`（`912.95–914.76 GOPS`）。**
 
@@ -8,7 +8,7 @@
 
 [English](README.md) · 中文
 
-[硬件环境](#硬件要求) · [目录结构](#目录结构) · [核心内容](#项目内容) · [上板运行](#在-xilinx-zcu102-上运行) · [实测性能](#电路性能) · [架构设计](#硬件架构)
+[硬件环境](#硬件要求) · [目录结构](#目录结构) · [数据集准备](#数据集准备) · [上板运行](#在-xilinx-zcu102-上运行) · [实测性能](#电路性能) · [架构设计](#硬件架构)
 
 </div>
 
@@ -27,10 +27,13 @@
 
 ## 硬件要求
 
-* **开发板**：**Xilinx ZCU102**（`xczu9eg-ffvb1156-2-e`），配备板载 **4 GB 64-bit DDR4 SODIMM**。
-* **JTAG 与工具链**：Micro-USB 连接 ZCU102 **`J83`（USB-JTAG）**，主机安装 **Xilinx Vivado / Vitis `2025.1`**（提供 `xsct`）。
-* **网口模式（`run_eth.py`）**：CAT5e/CAT6 千兆网线直连电脑有线网卡与 ZCU102 **RJ45 网口（`J73`）**。
-* **SD 卡模式（`run_sd.py` / `BOOT.BIN`）**：FAT32 格式 SD 卡（≥ 16 GB），插入 ZCU102 **`J100`** 卡槽。
+* **开发板**：**Xilinx ZCU102**（`xczu9eg-ffvb1156-2-e`，兼容 Rev 1.0 与 Rev 1.1），配备板载 **4 GB 64-bit DDR4 SODIMM**（FSBL 自动通过 I2C SPD 识别 x8/x16 内存条）。
+* **启动拨码开关（`SW6`）**：使用 `run_eth.py` / `run_sd.py` 时建议设为 **`SW6[4:1] = 0000`**（JTAG 模式）；独立 SD 卡上电启动 `BOOT.BIN` 时设为 **`SW6[4:1] = 0101`**（SD 模式）。
+* **主机工具链（支持 Windows 与 Linux）**：
+  * **直接运行预编译比特流（`run_eth.py` / `run_sd.py`）**：Micro-USB 连接 ZCU102 **`J83`（USB-JTAG）**，主机具备 **Python ≥ 3.9**（仅需标准库）与 **Xilinx Vitis**（提供 `xsct`）。若 `xsct` 不在 `PATH` 中，可设置环境变量 `XSCT_BIN=/path/to/xsct`（或 `XILINX_VITIS=/path/to/Vitis`）。
+  * **RTL 仿真与重编比特流**：需要 **Xilinx Vivado `2025.1`**（非默认路径可设置 `VIVADO_BIN` 或 `XILINX_VIVADO`）。
+* **网口模式（`run_eth.py`）**：CAT5e/CAT6 千兆网线直连主机有线网卡与 ZCU102 **RJ45 网口（`J73`）**。
+* **SD 卡模式（`run_sd.py` / `BOOT.BIN`）**：**FAT32** 格式 SD 卡（≥ 16 GB），插入 ZCU102 **`J100`** 卡槽。
 
 ---
 
@@ -39,14 +42,15 @@
 ```text
 E-SpikeFormer-FPGA/
 ├── bitstream/           # 预生成 300.000 MHz 签核比特流 (.bit)、SD 启动镜像 BOOT.BIN 与版本表
-├── rtl/                 # 可综合 SystemVerilog / Verilog RTL 源码
-├── weights/             # 预打包 W10A3 模型权重、50,000 条 ImageNet-1K 标签与校验激励
+├── rtl/                 # 可综合 SystemVerilog / Verilog RTL 源码（75 个模块 + LF SHA-256 校验表）
+├── weights/             # 预打包 W10A3 权重、50,000 条标签、标准验证集顺序映射表与金标准激励
 ├── sw/                  # Cortex-A53 裸机 SD 固件源码及预编译 FSBL / ELF
 ├── sim/                 # 300 MHz 周期精确全链 RTL 仿真测试台 (Vivado XSim)
 ├── scripts/             # Vivado 300 MHz 综合签核流、网口/SD 板测驱动与数据集打包脚本
 ├── run_eth.py           # 方式一：千兆网口 50,000 张全集推理与 PL 测功脚本
 ├── run_sd.py            # 方式二：SD 卡存储 50,000 张全集推理与 PL 测功脚本
-├── requirements.txt     # 原始 ImageNet-1K JPEG 打包可选 Python 依赖
+├── requirements.txt     # 原始 ImageNet-1K JPEG 打包可选 Python 依赖（numpy、Pillow）
+├── LICENSE              # MIT 开源许可证
 ├── README.md            # 英文文档
 └── README.zh.md         # 中文文档
 ```
@@ -58,10 +62,88 @@ E-SpikeFormer-FPGA/
 * **SystemVerilog RTL 与 Vivado `300.000 MHz` 签核流（[`rtl/`](rtl/)、[`scripts/zcu102/round_flow/`](scripts/zcu102/round_flow/)）**：完整的 Zynq UltraScale+ MPSoC 加速器硬件设计与物理收敛签核脚本（`WNS ≥ 0`、`WHS ≥ 0`、`0` 严重 DRC）。
 * **免重编比特流与独立启动镜像（[`bitstream/`](bitstream/)）**：提供同时支持网口与 SD 双模式的 `spikformer_300mhz_r10s_26120901.bit`（`25.28 MiB`）与独立启动镜像 `BOOT.BIN`（`25.61 MiB`）。
 * **Cortex-A53 裸机固件（[`sw/`](sw/)、[`scripts/zcu102/round_flow/board/`](scripts/zcu102/round_flow/board/)）**：包含千兆 UDP 环形推流接收、FAT32 SD 双缓冲读取及 `TI INA226` PL 稳态测功固件。
-* **内置权重与数据集打包工具（[`weights/`](weights/)、[`scripts/dataset/pack_imagenet_val.py`](scripts/dataset/pack_imagenet_val.py)）**：源自 [Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3) 的 `W10A3` **E-SpikeFormer** 权重与 `50,000` 条验证集标签已直接内置于 [`weights/`](weights/)。可通过以下命令在任意 PC 上将标准 ImageNet-1K 验证集图片打包为网口分块（`local_datasets/imagenet50k_chunks/`）及 FAT32 SD 卡目录（`local_datasets/sd_card_fat32/`）：
-  ```powershell
-  python scripts/dataset/pack_imagenet_val.py --imagenet-val <ImageNet_val目录> --mode both
+* **内置权重与校验激励（[`weights/`](weights/)）**：源自 [Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3) 的预打包 `W10A3` **E-SpikeFormer** 权重、`50,000` 条验证集标签（`labels.txt`）、标准图像序号映射表（`val_canonical_ids.txt`）以及 10 图金标准激励（`campaign10.bin` / `golden_logits_q6.bin`）。
+
+---
+
+## 数据集准备
+
+模型权重与 50,000 条真值标签均已内置于 [`weights/`](weights/)。由于 ImageNet-1K 许可限制，原始验证集 JPEG 图片不包含在 Git 仓库中；克隆仓库后按以下步骤准备即可：
+
+```bash
+git clone https://github.com/HoseaLinn/E-SpikeFormer-FPGA.git
+cd E-SpikeFormer-FPGA
+```
+
+### 0. 免数据集 10 图快速冒烟测试（无需下载 ImageNet）
+
+在准备 50,000 张全集前，可直接利用仓库内置的 `weights/campaign10.bin` 验证 JTAG、DDR4、千兆网口与硬件精度：
+
+```bash
+python run_eth.py --images 10 --skip-power
+```
+
+### 1. 打包原始 ImageNet-1K 验证集（支持任意路径与目录格式）
+
+先安装打包所需的轻量级 Python 依赖（`numpy`、`Pillow`）：
+
+```bash
+pip install -r requirements.txt
+```
+
+[`scripts/dataset/pack_imagenet_val.py`](scripts/dataset/pack_imagenet_val.py) 会结合 [`weights/imagenet_class_index.json`](weights/imagenet_class_index.json) 和 [`weights/val_canonical_ids.txt`](weights/val_canonical_ids.txt)，**自动识别以下常见 ImageNet-1K 验证集目录结构**并严格按 [`weights/labels.txt`](weights/labels.txt) 的标准顺序打包：
+* 标准 PyTorch `ImageFolder` 结构：`<ImageNet目录>/val/<wnid>/ILSVRC2012_val_*.JPEG`（传 `<ImageNet目录>` 或 `<ImageNet目录>/val` 均可自动识别）。
+* 官方 `ILSVRC2012_img_val.tar` 直接解压的扁平目录：`<目录>/ILSVRC2012_val_00000001.JPEG .. ILSVRC2012_val_00050000.JPEG`（无需手动运行 `valprep.sh`，脚本自动按标准顺序重排对齐）。
+
+> **磁盘空间与断点续传**：打包 50,000 张图片单份约占 **`9.35 GiB`**（`50,000 × 200,704 B`，`--mode both` 约 `18.7 GiB`）。若中途中断，重新执行同一命令会自动跳过已打包分块（加 `--overwrite` 强制重打）。
+
+* **打包到仓库默认路径**（`local_datasets/imagenet50k_chunks/` 与 `local_datasets/sd_card_fat32/`）：
+  ```bash
+  # 仅打包千兆网口分块（约 9.35 GiB）
+  python scripts/dataset/pack_imagenet_val.py --imagenet-val "/path/to/ImageNet/val" --mode eth
+
+  # 同时生成千兆网口分块与 FAT32 SD 卡目录（约 18.7 GiB）
+  python scripts/dataset/pack_imagenet_val.py --imagenet-val "/path/to/ImageNet/val" --mode both
   ```
+* **输出到任意外部磁盘路径**（如另一块数据盘，或直接写入已挂载的 FAT32 SD 卡）：
+  ```bash
+  python scripts/dataset/pack_imagenet_val.py \
+    --imagenet-val "E:\Datasets\ImageNet_2012\val" \
+    --mode both \
+    --out-dir "E:\espikformer_chunks" \
+    --sd-out "F:\"
+  ```
+* **已有网口分块时直接生成 SD 卡目录**（免重复解码 JPEG）：
+  ```bash
+  python scripts/dataset/pack_imagenet_val.py --from-chunks "E:\espikformer_chunks" --sd-out "F:\"
+  ```
+* **Python 与 MATLAB 预处理后端说明**：
+  * `--backend python`（**默认**，多进程 Pillow+NumPy）：无需 MATLAB，数分钟完成 50,000 张打包，实测 Top-1 准确率 **`~74.0%`**（因 Pillow bicubic 与 MATLAB `imresize` 在约 0.03% 像素上存在 1 LSB 舍入差异，全集 `Golden SHA-256` 会显示 `DIFF`，属于正常现象，脚本会正常完成并退出码为 0）。
+  * `--backend matlab`（**可选**，需安装 MATLAB 与 Image Processing Toolbox）：单次批处理 MATLAB 会话完成全部打包（自动用 Pillow 预处理 CMYK 图片 `ILSVRC2012_val_00019877.JPEG`），可与论文 **`100%` 逐字节复现 Golden SHA-256**（`37,020 / 50,000 = 74.04%`）。
+
+### 2. 数据集放在自定义路径下如何运行脚本
+
+`run_eth.py` 会按以下优先级自动查找**已打包的 `.bin` 分块目录**（注意：传打包后的 `.bin` 目录，而非原始 JPEG 目录）：
+
+1. **命令行参数 `--dataset-dir`（最高优先级）**：
+   ```bash
+   python run_eth.py --dataset-dir "E:\espikformer_chunks"
+   ```
+2. **环境变量 `SPIKFORMER_DATASET_DIR`（适合固定存放路径，免每次传参）**：
+   ```powershell
+   # Windows PowerShell
+   $env:SPIKFORMER_DATASET_DIR = "E:\espikformer_chunks"
+   python run_eth.py
+   ```
+   ```bash
+   # Linux / macOS
+   export SPIKFORMER_DATASET_DIR="/mnt/ssd/espikformer_chunks"
+   python3 run_eth.py
+   ```
+3. **仓库默认路径**：`local_datasets/imagenet50k_chunks/`（按默认 `--out-dir` 打包后直接运行 `python run_eth.py` 即可自动找到）。
+4. **≤ 10 图自动兜底**：传入 `--images 10` 且本地无外部数据集时，自动使用 `weights/campaign10.bin`。
+
+对于 **SD 卡模式**：准备 ≥ 16 GB 的 **FAT32** 格式 SD 卡（Windows 下大于 32 GB 的 SD 卡需使用 Rufus / GUIFormat 等工具格式化为 FAT32），将 `local_datasets/sd_card_fat32/` 下的全部内容（`BOOT.BIN`、`PAYLOAD/`、`IMAGES/`、`TOOLS/`）复制到 SD 卡根目录后插入 ZCU102 `J100`。
 
 ---
 
@@ -71,28 +153,38 @@ E-SpikeFormer-FPGA/
 
 主机通过千兆网口（`J73`）向板载 `1,024` 槽 DDR4 环形缓冲实时推流，单次连续流水完成全部 `50,000` 张推理（耗时 `03:29`，`0` 断流周期）。
 
-1. 连接 **USB-JTAG（`J83`）** 与 **RJ45 千兆网线（`J73`）**，打开 ZCU102 电源（`SW1`），执行：
-   ```powershell
+1. 连接 **USB-JTAG（`J83`）** 与 **RJ45 千兆网线（`J73`）**，将启动拨码设为 `SW6[4:1] = 0000`，打开 ZCU102 电源（`SW1`），执行：
+   ```bash
    python run_eth.py
    ```
 2. 快速子集验证（如仅测试前 `5,000` 张并跳过测功）：
-   ```powershell
+   ```bash
    python run_eth.py --images 5000 --skip-power
    ```
+3. **跨平台网络配置提示（Linux / 多网卡 / 防火墙）**：
+   * **Windows**：网线直连后系统会自动分配 `169.254.x.y`（APIPA），脚本会自动优先选择直连物理有线网卡。
+   * **Linux**：网线直连通常不会自动分配 APIPA 地址，请先给连接 ZCU102 的网卡配置静态 IP 再运行：
+     ```bash
+     sudo ip addr add 192.168.102.1/24 dev <网卡名>
+     sudo ip link set <网卡名> up
+     python3 run_eth.py --pc-ip 192.168.102.1 --board-ip 192.168.102.10
+     ```
+   * **多有线网卡主机**：若电脑同时连接校园网/办公网与 ZCU102，可通过 `--pc-ip <主机IP> --board-ip <板卡IP>` 显式指定直连网卡。
+   * **防火墙**：若握手超时，请放行 UDP `9999` 端口（或通过 `--udp-port` 指定其他端口）。
 
 ### **方式二：SD 卡图片存储（`run_sd.py` 与 `BOOT.BIN`）**
 
 使用同一比特流直接从板载 FAT32 SD 卡（`J100`）读取预打包图片分块（`/IMAGES/C0000.BIN..C4999.BIN`）：
 
 * **JTAG 实时进度监控与测功报告**：插入准备好的 FAT32 SD 卡至 `J100`，连接 **USB-JTAG（`J83`）** 并上电，执行：
-  ```powershell
+  ```bash
   python run_sd.py
   ```
 * **SD 卡独立上电启动（免主机）**：确认 FAT32 SD 卡包含 `/BOOT.BIN`（取自 [`bitstream/BOOT.BIN`](bitstream/BOOT.BIN)）、`/PAYLOAD/*.BIN`、`/IMAGES/C0000.BIN..C4999.BIN` 与 `/TOOLS/LABELS.TXT`，将启动拨码设为 `SW6[4:1] = 0101` 后上电，预测结果自动写入 `/RESULTS.TXT`。
 
 ### **RTL 仿真与比特流重编（`Vivado 2025.1`）**
 
-```powershell
+```bash
 # 10 图全链周期精确 RTL 仿真 (Vivado XSim)
 python -B scripts/zcu102/round_flow/run_vivado_fullchain_xsim.py --images 10
 
@@ -168,7 +260,9 @@ python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag r10s_26120
 
 ---
 
-## 致谢
+## 许可协议与致谢
+
+本项目采用 [MIT 开源协议](LICENSE)。
 
 * **Man Yao 等（*E-SpikeFormer* / [Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3)，BICLab）** — 本项目的 **E-SpikeFormer** 算法模型与 **Spike Firing Approximation (SFA)** `multi-spike` 训练方法均源自该开源项目。
 * **[llama-fpga](https://github.com/adamgallas/llama-fpga)** 与 **[text-to-collage](https://github.com/ChefZihengChen/text-to-collage)** — README 结构与双语切换设计参考。

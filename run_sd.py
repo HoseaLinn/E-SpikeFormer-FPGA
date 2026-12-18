@@ -4,6 +4,7 @@
 Usage examples:
   python run_sd.py                               # Full 50,000-image (5,000 x 10) SD-card inference + INA226 PL7 power report
   python run_sd.py --images 5000 --skip-power    # Quick 5,000-image (500 x 10) subset verification from SD card
+  python run_sd.py --out-dir <report_dir>        # Write JSON/TXT reports and prediction binaries to a custom directory
 """
 
 import sys

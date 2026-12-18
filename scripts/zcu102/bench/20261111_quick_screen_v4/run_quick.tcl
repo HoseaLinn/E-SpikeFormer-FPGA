@@ -12,7 +12,7 @@ proc rd {addr} {
  return [expr {$value}]
 }
 stamp connect_begin
-connect -url tcp:127.0.0.1:3121
+connect
 configparams force-mem-accesses 1
 targets -set -nocase -filter {name =~ "PSU*"}
 if {[rd 0xA0000008]!=0x56355032 || [rd 0xA000000C]!=$expected_build} {error "LIVE_BUILD_ID_MISMATCH"}
