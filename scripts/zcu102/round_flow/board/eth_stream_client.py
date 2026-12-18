@@ -1,0 +1,886 @@
+#!/usr/bin/env python3
+"""ZCU102 Gigabit Ethernet (PS GEM3 RJ45) Zero-Bubble Ring-Buffer Dataset Streamer.
+
+Implements the PC-side reliable sliding-window UDP client matching
+`fw_eth_stream/spikformer_eth_stream.c` (UDP port 9999, magic 0x53504B45 "SPKE").
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import random
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+SPK_UDP_MAGIC = 0x53504B45  # "SPKE"
+
+CMD_HELLO = 0x0001
+CMD_MEM_WRITE = 0x0002
+CMD_MEM_READ = 0x0003
+CMD_IMG_CHUNK = 0x0004
+CMD_QUERY_STATUS = 0x0005
+
+CMD_STATUS_ACK = 0x0081
+CMD_MEM_WRITE_ACK = 0x0082
+CMD_MEM_READ_ACK = 0x0083
+
+HELLO_FLAG_RESET = 0x0001
+
+IMAGE_BYTES = 0x31000  # 200,704 B
+IMG_CHUNK_STRIDE = 1408  # 22 * 64 B
+IMG_CHUNKS_PER_IMAGE = 143  # 142 * 1408 + 1 * 768 = 200,704 B
+IMG_LAST_CHUNK_BYTES = 768
+RING_SLOTS = 1024
+
+SPK_SUMMARY_DDR_ADDR = 0x0F000000
+SPK_RESULTS_DDR_ADDR = 0x0F010000
+SPK_CUMHITS_DDR_ADDR = 0x0F0C0000
+SPK_LABELS_DDR_ADDR = 0x0F110000
+SPK_IMGCYC64_DDR_ADDR = 0x0F140000
+
+STATUS_ACK_FMT = "<IHHIIIIII5IIIIIIQII"
+STATUS_ACK_SIZE = struct.calcsize(STATUS_ACK_FMT)  # 88 bytes
+
+MODEL_PAYLOADS: list[tuple[str, int, int]] = [
+    ("stem_weight.bin", 0x1F040000, 3136),
+    ("stem_bias.bin", 0x1F041000, 128),
+    ("conv_weight.bin", 0x20000000, 2074240),
+    ("conv_bias.bin", 0x201FC000, 7424),
+    ("tf_weight.bin", 0x20200000, 6168960),
+    ("tf_bias.bin", 0x20800000, 83616),
+    ("bpc.bin", 0x24000000, 13642056),
+]
+
+DEFAULT_DATASET_ROOTS: list[Path] = [
+    Path(r"D:\Dataset\Spikformer_V5_P24\imagenet50k_payload_f0ffe7ba0b06\chunks"),
+]
+
+
+class EthernetCableDisconnectedError(RuntimeError):
+    """Raised when no physical wired Ethernet NIC has an active RJ45 link."""
+
+
+@dataclass
+class EthLinkConfig:
+    nic_name: str
+    nic_desc: str
+    link_speed: str
+    pc_ip: str
+    prefix_len: int
+    board_ip: str
+    board_ip_u32: int
+    udp_port: int = 9999
+
+
+@dataclass
+class BoardStatusAck:
+    mode: int
+    session_id: int
+    state: int
+    write_seq: int
+    popped_images: int
+    top1_hits: int
+    total_images: int
+    bmap0: tuple[int, int, int, int, int]
+    pl_build_id: int
+    pl_status: int
+    pl_fault: int
+    starve_cycles: int
+    result_bp_cycles: int
+    latest_pl_cycles: int
+    fw_elapsed_ms: int
+    link_speed_mbps: int
+
+
+def parse_status_ack(data: bytes) -> BoardStatusAck | None:
+    if len(data) < STATUS_ACK_SIZE:
+        return None
+    fields = struct.unpack(STATUS_ACK_FMT, data[:STATUS_ACK_SIZE])
+    if fields[0] != SPK_UDP_MAGIC or fields[1] != CMD_STATUS_ACK:
+        return None
+    return BoardStatusAck(
+        mode=fields[2],
+        session_id=fields[3],
+        state=fields[4],
+        write_seq=fields[5],
+        popped_images=fields[6],
+        top1_hits=fields[7],
+        total_images=fields[8],
+        bmap0=(fields[9], fields[10], fields[11], fields[12], fields[13]),
+        pl_build_id=fields[14],
+        pl_status=fields[15],
+        pl_fault=fields[16],
+        starve_cycles=fields[17],
+        result_bp_cycles=fields[18],
+        latest_pl_cycles=fields[19],
+        fw_elapsed_ms=fields[20],
+        link_speed_mbps=fields[21],
+    )
+
+
+def _query_windows_nics() -> list[dict]:
+    ps_cmd = (
+        "Get-NetAdapter | ForEach-Object { "
+        "$ips = @(Get-NetIPAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
+        "Select-Object IPAddress, PrefixLength); "
+        "[PSCustomObject]@{ Name=$_.Name; Desc=$_.InterfaceDescription; Status=$_.Status; "
+        "Speed=$_.LinkSpeed; Virtual=$_.Virtual; IPs=$ips } } | ConvertTo-Json -Depth 4"
+    )
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    parsed = json.loads(proc.stdout)
+    return parsed if isinstance(parsed, list) else [parsed]
+
+
+def _query_linux_nics() -> list[dict]:
+    if shutil.which("ip") is None:
+        return []
+    proc = subprocess.run(
+        ["ip", "-j", "-4", "addr"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    try:
+        items = json.loads(proc.stdout)
+    except Exception:
+        return []
+    out: list[dict] = []
+    for it in items:
+        ifname = str(it.get("ifname", ""))
+        if ifname == "lo" or ifname.startswith(("wl", "docker", "br-", "veth", "virbr", "tun", "tap")):
+            continue
+        oper = str(it.get("operstate", "")).upper()
+        ips = [
+            {"IPAddress": a["local"], "PrefixLength": int(a.get("prefixlen", 24))}
+            for a in it.get("addr_info", [])
+            if a.get("family") == "inet" and a.get("local")
+        ]
+        out.append({
+            "Name": ifname,
+            "Desc": ifname,
+            "Status": "Up" if oper in ("UP", "UNKNOWN") and ips else "Disconnected",
+            "Speed": "1 Gbps",
+            "Virtual": False,
+            "IPs": ips,
+        })
+    return out
+
+
+def _query_host_nics() -> list[dict]:
+    return _query_windows_nics() if os.name == "nt" else _query_linux_nics()
+
+
+def _is_physical_wired_nic(nic: dict) -> bool:
+    name = str(nic.get("Name", "")).lower()
+    desc = str(nic.get("Desc", "")).lower()
+    bad_tokens = (
+        "vmware",
+        "vmnet",
+        "vethernet",
+        "hyper-v",
+        "virtual",
+        "wi-fi",
+        "wifi",
+        "wireless",
+        "wlan",
+        "bluetooth",
+        "\u84dd\u7259",
+        "meta",
+        "tunnel",
+        "wintun",
+        "tap-",
+        "loopback",
+    )
+    if any(tok in name or tok in desc for tok in bad_tokens):
+        return False
+    return True
+
+
+def choose_neighbor_board_ip(pc_ip_str: str, prefix_len: int) -> str:
+    pc_ip = ipaddress.IPv4Address(pc_ip_str)
+    net = ipaddress.IPv4Network(f"{pc_ip_str}/{prefix_len}", strict=False)
+    if net.network_address == ipaddress.IPv4Address("169.254.0.0"):
+        cand = ipaddress.IPv4Address("169.254.102.10")
+        if cand != pc_ip and cand in net:
+            return str(cand)
+        return "169.254.102.11"
+    # Standard /24 or LAN subnet: pick .250 (or .249 if PC is .250)
+    hosts = int(net.broadcast_address) - int(net.network_address) - 1
+    if hosts >= 16:
+        cand1 = ipaddress.IPv4Address(int(net.network_address) + min(250, hosts))
+        if cand1 != pc_ip:
+            return str(cand1)
+        cand2 = ipaddress.IPv4Address(int(net.network_address) + min(249, hosts))
+        return str(cand2)
+    for h in net.hosts():
+        if h != pc_ip:
+            return str(h)
+    raise RuntimeError(f"Unable to allocate a neighbor IPv4 address for ZCU102 in subnet {net}")
+
+
+def detect_wired_nic_and_ips(
+    explicit_pc_ip: str | None = None,
+    explicit_board_ip: str | None = None,
+    udp_port: int = 9999,
+) -> EthLinkConfig:
+    if explicit_pc_ip and explicit_board_ip:
+        bip = ipaddress.IPv4Address(explicit_board_ip)
+        return EthLinkConfig(
+            nic_name="Explicit-NIC",
+            nic_desc="Explicit IP Mode",
+            link_speed="1 Gbps",
+            pc_ip=explicit_pc_ip,
+            prefix_len=24,
+            board_ip=explicit_board_ip,
+            board_ip_u32=int(bip),
+            udp_port=udp_port,
+        )
+
+    nics = _query_host_nics()
+    wired = [n for n in nics if _is_physical_wired_nic(n)]
+    up_wired = [n for n in wired if str(n.get("Status", "")).lower() == "up"]
+
+    if not up_wired:
+        nic_hint = (
+            ", ".join(f"'{n.get('Desc') or n.get('Name')}' [{n.get('Status')}]" for n in wired)
+            or "no wired Ethernet adapter detected"
+        )
+        raise EthernetCableDisconnectedError(
+            f"No active wired Gigabit Ethernet link detected ({nic_hint}); "
+            "please connect a Gigabit RJ45 cable between the host PC and ZCU102 RJ45 (J73)"
+        )
+
+    chosen = up_wired[0]
+    # Wait up to 6s if Windows link just came Up and IPv4 / APIPA is still settling
+    ips = chosen.get("IPs") or []
+    t_wait = time.perf_counter()
+    while not ips and (time.perf_counter() - t_wait) < 6.0:
+        time.sleep(0.5)
+        for n in _query_host_nics():
+            if n.get("Name") == chosen.get("Name"):
+                chosen = n
+                ips = chosen.get("IPs") or []
+                break
+
+    if isinstance(ips, dict):
+        ips = [ips]
+    if not ips and not explicit_pc_ip:
+        raise RuntimeError(
+            f"Wired adapter '{chosen.get('Desc') or chosen.get('Name')}' is Up but has no IPv4 address yet; wait 3s and retry"
+        )
+
+    pc_ip = explicit_pc_ip or str(ips[0]["IPAddress"])
+    prefix_len = int(ips[0].get("PrefixLength", 16)) if ips else 24
+    board_ip = explicit_board_ip or choose_neighbor_board_ip(pc_ip, prefix_len)
+    bip_u32 = int(ipaddress.IPv4Address(board_ip))
+
+    raw_name = str(chosen.get("Name", "Ethernet"))
+    raw_desc = str(chosen.get("Desc", "GbE"))
+    ascii_name = raw_name if raw_name.isascii() else (raw_desc if raw_desc.isascii() else "Ethernet")
+
+    return EthLinkConfig(
+        nic_name=ascii_name,
+        nic_desc=raw_desc,
+        link_speed=str(chosen.get("Speed", "1 Gbps")),
+        pc_ip=pc_ip,
+        prefix_len=prefix_len,
+        board_ip=board_ip,
+        board_ip_u32=bip_u32,
+        udp_port=udp_port,
+    )
+
+
+class PackedDatasetReader:
+    """Zero-overhead sequential & random-access reader with background async chunk prefetch."""
+
+    def __init__(self, files: list[tuple[Path, int]], total_images: int, root_desc: str) -> None:
+        self.files = files  # list of (file_path, num_images_in_file)
+        self.total_images = total_images
+        self.root_desc = root_desc
+        self._cur_file_idx = -1
+        self._cur_data: bytes = b""
+        self._cur_mv: memoryview = memoryview(b"")
+        self._pref_idx = -1
+        self._pref_data: bytes | None = None
+        self._pref_thread: threading.Thread | None = None
+        self._prefix_starts: list[int] = []
+        acc = 0
+        for _p, cnt in files:
+            self._prefix_starts.append(acc)
+            acc += cnt
+        if self.files:
+            self._load_file_sync(0)
+
+    def _start_prefetch(self, next_fi: int) -> None:
+        if next_fi < 0 or next_fi >= len(self.files) or next_fi == self._pref_idx:
+            return
+        if self._pref_thread is not None and self._pref_thread.is_alive():
+            return
+        self._pref_idx = next_fi
+        self._pref_data = None
+        fpath = self.files[next_fi][0]
+
+        def _worker() -> None:
+            try:
+                self._pref_data = fpath.read_bytes()
+            except Exception:
+                self._pref_data = None
+
+        th = threading.Thread(target=_worker, daemon=True)
+        self._pref_thread = th
+        th.start()
+
+    def _load_file_sync(self, fi: int) -> None:
+        if fi == self._pref_idx and self._pref_thread is not None:
+            self._pref_thread.join()
+            if self._pref_data is not None:
+                self._cur_file_idx = fi
+                self._cur_data = self._pref_data
+                self._cur_mv = memoryview(self._cur_data)
+                self._pref_data = None
+                self._start_prefetch(fi + 1)
+                return
+        self._cur_file_idx = fi
+        self._cur_data = self.files[fi][0].read_bytes()
+        self._cur_mv = memoryview(self._cur_data)
+        self._start_prefetch(fi + 1)
+
+    def get_image_view(self, img_idx: int) -> memoryview:
+        if img_idx < 0 or img_idx >= self.total_images:
+            raise IndexError(f"img_idx out of range: {img_idx}/{self.total_images}")
+        # Fast check in currently loaded chunk file
+        if self._cur_file_idx >= 0:
+            s0 = self._prefix_starts[self._cur_file_idx]
+            cnt0 = self.files[self._cur_file_idx][1]
+            if s0 <= img_idx < s0 + cnt0:
+                off = (img_idx - s0) * IMAGE_BYTES
+                return self._cur_mv[off : off + IMAGE_BYTES]
+
+        # Locate target file (uses already-prefetched RAM buffer with 0ms stall on sequential traversal!)
+        for fi, (_fpath, cnt) in enumerate(self.files):
+            s = self._prefix_starts[fi]
+            if s <= img_idx < s + cnt:
+                self._load_file_sync(fi)
+                off = (img_idx - s) * IMAGE_BYTES
+                return self._cur_mv[off : off + IMAGE_BYTES]
+        raise IndexError(f"Failed locating image {img_idx}")
+
+
+def locate_packed_dataset(total_images: int, explicit_dir: Path | None = None, repo_root: Path | None = None) -> PackedDatasetReader:
+    candidates: list[Path] = []
+    if explicit_dir is not None:
+        candidates.append(explicit_dir.resolve())
+    env_dir = os.environ.get("SPIKFORMER_DATASET_DIR", "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir).resolve())
+    if repo_root is not None:
+        candidates.append((repo_root / "local_datasets/imagenet50k_chunks").resolve())
+        candidates.append((repo_root / "dataset/chunks").resolve())
+    candidates.extend(DEFAULT_DATASET_ROOTS)
+
+    for root in candidates:
+        if root.is_file() and root.stat().st_size >= IMAGE_BYTES and root.stat().st_size % IMAGE_BYTES == 0:
+            cnt = root.stat().st_size // IMAGE_BYTES
+            if cnt >= total_images:
+                return PackedDatasetReader([(root, cnt)], total_images, str(root))
+            continue
+        if not root.is_dir():
+            continue
+        bins = sorted(p for p in root.rglob("*.bin") if p.is_file() and p.stat().st_size >= IMAGE_BYTES and p.stat().st_size % IMAGE_BYTES == 0)
+        if not bins:
+            bins = sorted(p for p in root.rglob("*.BIN") if p.is_file() and p.stat().st_size >= IMAGE_BYTES and p.stat().st_size % IMAGE_BYTES == 0)
+        file_entries = [(p, p.stat().st_size // IMAGE_BYTES) for p in bins]
+        avail = sum(cnt for _p, cnt in file_entries)
+        if avail >= total_images:
+            return PackedDatasetReader(file_entries, total_images, str(root))
+
+    if repo_root is not None and total_images <= 10:
+        c10 = (repo_root / "weights/campaign10.bin").resolve()
+        if c10.is_file() and c10.stat().st_size >= total_images * IMAGE_BYTES:
+            return PackedDatasetReader([(c10, c10.stat().st_size // IMAGE_BYTES)], total_images, str(c10))
+
+    raise FileNotFoundError(
+        f"Packed ImageNet-1K validation dataset ({total_images:,} images x 200,704 B) not found locally; "
+        "pack ImageNet-1K validation JPEGs via `python scripts/dataset/pack_imagenet_val.py --imagenet-val <dir>` "
+        "or pass `--dataset-dir <chunks_path>`."
+    )
+
+
+class SpikformerEthClient:
+    """High-throughput reliable sliding-window UDP client for ZCU102 PS GEM3."""
+
+    def __init__(self, link: EthLinkConfig) -> None:
+        self.link = link
+        self.target = (link.board_ip, link.udp_port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16 * 1024 * 1024)
+        # Bind explicitly to the wired Ethernet NIC's IPv4 so VPN / Wi-Fi never hijack traffic!
+        self.sock.bind((link.pc_ip, 0))
+        self.sock.settimeout(0.25)
+        self._seq = 1
+        self._tx_buf = bytearray(16 + IMG_CHUNK_STRIDE)
+        self._tx_mv = memoryview(self._tx_buf)
+        self._tls = threading.local()
+        self._tx_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="spk_udp_tx")
+
+    def close(self) -> None:
+        try:
+            self._tx_pool.shutdown(wait=True, cancel_futures=True)
+        except Exception:
+            pass
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+    def _drain_pending_status(self) -> BoardStatusAck | None:
+        latest: BoardStatusAck | None = None
+        self.sock.setblocking(False)
+        try:
+            while True:
+                data, _ = self.sock.recvfrom(2048)
+                ack = parse_status_ack(data)
+                if ack is not None:
+                    latest = ack
+        except (BlockingIOError, socket.error):
+            pass
+        finally:
+            self.sock.settimeout(0.25)
+        return latest
+
+    def hello_reset(self, total_images: int, prefill_images: int, nonce: int = 0x26120901) -> BoardStatusAck:
+        session_id = random.randint(1, 0x7FFFFFFF)
+        pkt = struct.pack(
+            "<IHHIIIIII",
+            SPK_UDP_MAGIC,
+            CMD_HELLO,
+            HELLO_FLAG_RESET,
+            session_id,
+            total_images,
+            prefill_images,
+            nonce & 0xFFFFFFFF,
+            0,
+            0,
+        )
+        self.sock.settimeout(0.35)
+        for _attempt in range(25):
+            self.sock.sendto(pkt, self.target)
+            try:
+                while True:
+                    data, _ = self.sock.recvfrom(2048)
+                    ack = parse_status_ack(data)
+                    if ack is not None and ack.session_id == session_id:
+                        return ack
+            except socket.timeout:
+                continue
+        raise TimeoutError(
+            f"Gigabit Ethernet UDP handshake timed out ({self.link.nic_name}: {self.link.pc_ip} -> "
+            f"ZCU102 {self.link.board_ip}:{self.link.udp_port}); verify RJ45 cable and firewall rules"
+        )
+
+    def query_status(self, retries: int = 12, timeout_s: float = 0.15) -> BoardStatusAck:
+        pkt = struct.pack("<IHHI", SPK_UDP_MAGIC, CMD_QUERY_STATUS, 0, 0)
+        self.sock.settimeout(timeout_s)
+        for _ in range(retries):
+            self.sock.sendto(pkt, self.target)
+            try:
+                while True:
+                    data, _ = self.sock.recvfrom(2048)
+                    ack = parse_status_ack(data)
+                    if ack is not None:
+                        return ack
+            except socket.timeout:
+                continue
+        raise TimeoutError("Gigabit Ethernet status query (CMD_QUERY_STATUS) timed out repeatedly")
+
+    def read_ddr_bytes(self, base_addr: int, total_bytes: int) -> bytes:
+        """Pipelined high-speed DDR readback over Gigabit Ethernet (1,408 B/pkt)."""
+        out = bytearray(total_bytes)
+        n_chunks = (total_bytes + IMG_CHUNK_STRIDE - 1) // IMG_CHUNK_STRIDE
+        done_mask = [False] * n_chunks
+        remaining = n_chunks
+        base_seq = (self._seq << 16) & 0x7FFF0000
+        self._seq = (self._seq + 1) & 0x7FFF
+
+        self.sock.settimeout(0.05)
+        cursor = 0
+        win = 24
+        rounds = 0
+        while remaining > 0:
+            rounds += 1
+            if rounds > 4000:
+                raise TimeoutError(f"Gigabit Ethernet DDR readback timed out at 0x{base_addr:08x} ({total_bytes} B)")
+            in_flight = 0
+            scan = 0
+            while in_flight < win and scan < n_chunks:
+                idx = (cursor + scan) % n_chunks
+                scan += 1
+                if done_mask[idx]:
+                    continue
+                off = idx * IMG_CHUNK_STRIDE
+                rlen = min(IMG_CHUNK_STRIDE, total_bytes - off)
+                pkt = struct.pack("<IHHIII", SPK_UDP_MAGIC, CMD_MEM_READ, rlen, base_seq | idx, base_addr + off, 0)
+                self.sock.sendto(pkt, self.target)
+                in_flight += 1
+
+            t_deadline = time.perf_counter() + 0.04
+            got_in_batch = 0
+            while got_in_batch < in_flight and time.perf_counter() < t_deadline:
+                try:
+                    data, _ = self.sock.recvfrom(2048)
+                except socket.timeout:
+                    break
+                if len(data) < 16:
+                    continue
+                mg, cmd, rlen, seq, _addr = struct.unpack("<IHHII", data[:16])
+                if mg == SPK_UDP_MAGIC and cmd == CMD_MEM_READ_ACK and (seq & 0x7FFF0000) == base_seq:
+                    idx = seq & 0xFFFF
+                    if idx < n_chunks and not done_mask[idx] and len(data) >= 16 + rlen:
+                        off = idx * IMG_CHUNK_STRIDE
+                        out[off : off + rlen] = data[16 : 16 + rlen]
+                        done_mask[idx] = True
+                        remaining -= 1
+                        got_in_batch += 1
+            while cursor < n_chunks and done_mask[cursor]:
+                cursor += 1
+
+        return bytes(out)
+
+    def write_ddr_bytes(self, base_addr: int, blob: bytes) -> None:
+        """Pipelined reliable DDR write over Gigabit Ethernet (1,408 B/pkt -> >100 MB/s)."""
+        total_bytes = len(blob)
+        if total_bytes == 0:
+            return
+        mv = memoryview(blob)
+        n_chunks = (total_bytes + IMG_CHUNK_STRIDE - 1) // IMG_CHUNK_STRIDE
+        done_mask = [False] * n_chunks
+        remaining = n_chunks
+        base_seq = (self._seq << 16) & 0x7FFF0000
+        self._seq = (self._seq + 1) & 0x7FFF
+
+        self.sock.settimeout(0.05)
+        cursor = 0
+        win = 32
+        rounds = 0
+        while remaining > 0:
+            rounds += 1
+            if rounds > 20000:
+                raise TimeoutError(f"Gigabit Ethernet DDR write timed out at 0x{base_addr:08x} ({total_bytes} B)")
+            in_flight = 0
+            scan = cursor
+            last_sent_idx = cursor
+            while in_flight < win and scan < n_chunks:
+                if not done_mask[scan]:
+                    off = scan * IMG_CHUNK_STRIDE
+                    plen = min(IMG_CHUNK_STRIDE, total_bytes - off)
+                    hdr = struct.pack(
+                        "<IHHIIII",
+                        SPK_UDP_MAGIC,
+                        CMD_MEM_WRITE,
+                        plen,
+                        base_seq | (scan & 0xFFFF),
+                        base_addr + off,
+                        total_bytes,
+                        off,
+                    )
+                    self.sock.sendto(hdr + mv[off : off + plen].tobytes(), self.target)
+                    in_flight += 1
+                    last_sent_idx = scan
+                scan += 1
+                # Keep 16-bit sequence index unambiguous inside window
+                if (scan - cursor) >= 4096:
+                    break
+
+            t_deadline = time.perf_counter() + 0.04
+            got = 0
+            while got < in_flight and time.perf_counter() < t_deadline:
+                try:
+                    data, _ = self.sock.recvfrom(2048)
+                except socket.timeout:
+                    break
+                if len(data) < 16:
+                    continue
+                mg, cmd, _plen, seq, addr = struct.unpack("<IHHII", data[:16])
+                if mg == SPK_UDP_MAGIC and cmd == CMD_MEM_WRITE_ACK and (seq & 0x7FFF0000) == base_seq:
+                    idx = (addr - base_addr) // IMG_CHUNK_STRIDE
+                    if 0 <= idx < n_chunks and not done_mask[idx]:
+                        done_mask[idx] = True
+                        remaining -= 1
+                        got += 1
+            while cursor < n_chunks and done_mask[cursor]:
+                cursor += 1
+            _ = last_sent_idx
+
+    def ensure_payloads_and_labels(self, payloads_dir: Path, host_labels: list[int], total_images: int) -> tuple[int, float]:
+        """Spot-check 7 model payloads in DDR and stream any cold payloads + ground-truth labels over 1GbE."""
+        t0 = time.perf_counter()
+        staged_count = 0
+        for fname, ddr_addr, exp_size in MODEL_PAYLOADS:
+            fpath = payloads_dir / fname
+            if not fpath.is_file():
+                raise FileNotFoundError(f"Missing model payload file: {fpath}")
+            raw = fpath.read_bytes()
+            if len(raw) != exp_size:
+                raise RuntimeError(f"Model payload size mismatch for {fpath}: {len(raw)} != {exp_size}")
+
+            # 3-point 16-byte probe over Ethernet (< 0.5 ms) to reuse warm DDR instantly
+            mid = ((exp_size // 2) // 64) * 64
+            tail = exp_size - 16
+            warm = (
+                self.read_ddr_bytes(ddr_addr, 16) == raw[:16]
+                and self.read_ddr_bytes(ddr_addr + mid, 16) == raw[mid : mid + 16]
+                and self.read_ddr_bytes(ddr_addr + tail, 16) == raw[tail : tail + 16]
+            )
+            if not warm:
+                self.write_ddr_bytes(ddr_addr, raw)
+                staged_count += 1
+
+        if host_labels:
+            lbl_cnt = min(len(host_labels), max(total_images, 50000))
+            lbl_blob = struct.pack(f"<{lbl_cnt}H", *host_labels[:lbl_cnt])
+            self.write_ddr_bytes(SPK_LABELS_DDR_ADDR, lbl_blob)
+
+        return staged_count, (time.perf_counter() - t0)
+
+    def _get_thread_tx_buf(self) -> tuple[bytearray, memoryview]:
+        pair = getattr(self._tls, "pair", None)
+        if pair is None:
+            b = bytearray(16 + IMG_CHUNK_STRIDE)
+            pair = (b, memoryview(b))
+            self._tls.pair = pair
+        return pair
+
+    def _send_image_chunks(self, img_idx: int, img_mv: memoryview, missing_mask: tuple[int, int, int, int, int] | None = None) -> None:
+        sendto = self.sock.sendto
+        target = self.target
+        pack_into = struct.pack_into
+        tx_buf, tx_mv = self._get_thread_tx_buf()
+        last_cid = IMG_CHUNKS_PER_IMAGE - 1
+        if missing_mask is None:
+            for cid in range(last_cid):
+                off = cid * IMG_CHUNK_STRIDE
+                pack_into("<IHHIHH", tx_buf, 0, SPK_UDP_MAGIC, CMD_IMG_CHUNK, IMG_CHUNK_STRIDE, img_idx, cid, 0)
+                tx_mv[16 : 16 + IMG_CHUNK_STRIDE] = img_mv[off : off + IMG_CHUNK_STRIDE]
+                sendto(tx_mv, target)
+            off = last_cid * IMG_CHUNK_STRIDE
+            pack_into("<IHHIHH", tx_buf, 0, SPK_UDP_MAGIC, CMD_IMG_CHUNK, IMG_LAST_CHUNK_BYTES, img_idx, last_cid, 1)
+            tx_mv[16 : 16 + IMG_LAST_CHUNK_BYTES] = img_mv[off : off + IMG_LAST_CHUNK_BYTES]
+            sendto(tx_mv[: 16 + IMG_LAST_CHUNK_BYTES], target)
+        else:
+            missing_cids: list[int] = []
+            for cid in range(IMG_CHUNKS_PER_IMAGE):
+                if ((missing_mask[cid >> 5] >> (cid & 31)) & 1) == 0:
+                    missing_cids.append(cid)
+            if not missing_cids:
+                missing_cids = [last_cid]
+            last_m = missing_cids[-1]
+            for cid in missing_cids:
+                off = cid * IMG_CHUNK_STRIDE
+                plen = IMG_LAST_CHUNK_BYTES if cid == last_cid else IMG_CHUNK_STRIDE
+                ack_req = 1 if cid == last_m else 0
+                pack_into("<IHHIHH", tx_buf, 0, SPK_UDP_MAGIC, CMD_IMG_CHUNK, plen, img_idx, cid, ack_req)
+                tx_mv[16 : 16 + plen] = img_mv[off : off + plen]
+                sendto(tx_mv[: 16 + plen], target)
+
+    def read_milestone_snapshot(self, count: int) -> tuple[int, int]:
+        """Return exact (cum_hits, retire_cycles_u64) at image `count - 1` (`1 <= count <= MAX_RECORDED`)."""
+        if count <= 0:
+            return 0, 0
+        idx = count - 1
+        hits_b = self.read_ddr_bytes(SPK_CUMHITS_DDR_ADDR + idx * 4, 4)
+        cyc_b = self.read_ddr_bytes(SPK_IMGCYC64_DDR_ADDR + idx * 8, 8)
+        (hits,) = struct.unpack("<I", hits_b)
+        (cyc64,) = struct.unpack("<Q", cyc_b)
+        return hits, cyc64
+
+    def stream_dataset_continuous(
+        self,
+        dataset: PackedDatasetReader,
+        total_images: int,
+        prefill_images: int,
+        step_images: int,
+        on_sweep_started: Callable[[BoardStatusAck], None],
+        on_milestone: Callable[[int, int, int, BoardStatusAck], None],
+    ) -> BoardStatusAck:
+        """Stream all `total_images` continuously into the 1024-slot DDR ring buffer with zero starvation."""
+        ack = self.hello_reset(total_images=total_images, prefill_images=prefill_images)
+
+        sweep_announced = False
+        next_milestone = min(step_images, total_images)
+        last_reported = 0
+
+        # Keep up to 896 images buffered ahead in the 1024-slot DDR ring (~3.7s hardware cushion!)
+        max_ring_occupancy = RING_SLOTS - 128
+        # Continuous sliding window: up to 14 images (2,002 pkts < 2,048 RX BDs & < 32-image assembly window) in flight
+        max_in_flight_images = 14
+        send_ahead_cursor = 0
+        now0 = time.perf_counter()
+        last_adv_t = now0
+        last_wr_seq = ack.write_seq
+        last_wr_adv_t = now0
+
+        def check_progress(cur_ack: BoardStatusAck) -> None:
+            nonlocal sweep_announced, next_milestone, last_reported
+            if not sweep_announced and (cur_ack.state >= 2 or cur_ack.write_seq >= min(prefill_images, total_images)):
+                on_sweep_started(cur_ack)
+                sweep_announced = True
+            if cur_ack.pl_fault != 0 or cur_ack.state == 0xEE:
+                raise RuntimeError(f"PL_RUNTIME_FAULT:0x{cur_ack.pl_fault:08x}@popped={cur_ack.popped_images}")
+            while cur_ack.popped_images >= next_milestone and last_reported < total_images:
+                rep_n = min(next_milestone, total_images)
+                if cur_ack.popped_images == rep_n:
+                    m_hits = cur_ack.top1_hits
+                    m_cyc64 = cur_ack.latest_pl_cycles
+                else:
+                    m_hits, m_cyc64 = self.read_milestone_snapshot(rep_n)
+                on_milestone(rep_n, m_hits, m_cyc64, cur_ack)
+                last_reported = rep_n
+                next_milestone += step_images
+                if rep_n == total_images:
+                    break
+
+        while ack.state != 9:
+            prev_prog = (ack.write_seq, ack.popped_images)
+
+            # 1. If all images have already been accepted into DDR ring, poll completion cleanly
+            if ack.write_seq >= total_images:
+                time.sleep(0.02)
+                ack = self.query_status(retries=10, timeout_s=0.15)
+                check_progress(ack)
+                if (ack.write_seq, ack.popped_images) != prev_prog:
+                    last_adv_t = time.perf_counter()
+                elif (time.perf_counter() - last_adv_t) > 30.0:
+                    raise TimeoutError(
+                        f"Board tail drain timed out: popped={ack.popped_images}/{total_images}, status=0x{ack.pl_status:08x}"
+                    )
+                continue
+
+            # 2. If DDR ring buffer is near capacity (PC faster than PL 239.28 FPS!), pace cleanly while tracking progress
+            ring_occ = ack.write_seq - ack.popped_images
+            if ring_occ >= max_ring_occupancy:
+                time.sleep(0.012)
+                ack = self.query_status(retries=8, timeout_s=0.10)
+                check_progress(ack)
+                send_ahead_cursor = max(send_ahead_cursor, ack.write_seq)
+                if (ack.write_seq, ack.popped_images) != prev_prog:
+                    last_adv_t = time.perf_counter()
+                continue
+
+            # 3. Continuous non-stopping sliding-window pipeline + selective-repeat loss recovery
+            now_t = time.perf_counter()
+            in_flight_imgs = send_ahead_cursor - ack.write_seq
+
+            # Retransmit missing chunks of ack.write_seq only if write_seq stalled for >= 18 ms or window is full
+            if send_ahead_cursor > ack.write_seq and (
+                (now_t - last_wr_adv_t) >= 0.018 or in_flight_imgs >= max_in_flight_images
+            ):
+                # First wait up to 8 ms for in-flight ACKs before retransmitting
+                self.sock.settimeout(0.008)
+                try:
+                    data, _ = self.sock.recvfrom(2048)
+                    parsed = parse_status_ack(data)
+                    if parsed is not None:
+                        ack = parsed
+                    more = self._drain_pending_status()
+                    if more is not None:
+                        ack = more
+                except socket.timeout:
+                    pass
+
+                if ack.write_seq > last_wr_seq:
+                    last_wr_seq = ack.write_seq
+                    last_wr_adv_t = time.perf_counter()
+                elif send_ahead_cursor > ack.write_seq:
+                    img_mv = dataset.get_image_view(ack.write_seq)
+                    self._send_image_chunks(ack.write_seq, img_mv, missing_mask=ack.bmap0)
+                    self.sock.settimeout(0.015)
+                    try:
+                        data, _ = self.sock.recvfrom(2048)
+                        parsed = parse_status_ack(data)
+                        if parsed is not None:
+                            ack = parsed
+                        more = self._drain_pending_status()
+                        if more is not None:
+                            ack = more
+                    except socket.timeout:
+                        ack = self.query_status(retries=4, timeout_s=0.08)
+                    if ack.write_seq > last_wr_seq:
+                        last_wr_seq = ack.write_seq
+                        last_wr_adv_t = time.perf_counter()
+            else:
+                # Stream up to 8 fresh images concurrently across 4 GIL-releasing Winsock threads to saturate 1 Gbps!
+                window_cap = min(
+                    total_images,
+                    ack.write_seq + max_in_flight_images,
+                    ack.popped_images + max_ring_occupancy,
+                )
+                burst_end = min(window_cap, send_ahead_cursor + 8)
+                burst_count = burst_end - send_ahead_cursor
+                if burst_count == 1:
+                    img_mv = dataset.get_image_view(send_ahead_cursor)
+                    self._send_image_chunks(send_ahead_cursor, img_mv, missing_mask=None)
+                    send_ahead_cursor = burst_end
+                elif burst_count > 1:
+                    # Slice memoryviews on main thread (triggers async SSD prefetch cleanly), transmit UDP in parallel
+                    batch_items = [(idx, dataset.get_image_view(idx)) for idx in range(send_ahead_cursor, burst_end)]
+                    futs = [self._tx_pool.submit(self._send_image_chunks, idx, mv, None) for idx, mv in batch_items]
+                    for f in futs:
+                        f.result()
+                    send_ahead_cursor = burst_end
+
+                more = self._drain_pending_status()
+                if more is not None:
+                    ack = more
+                    if ack.write_seq > last_wr_seq:
+                        last_wr_seq = ack.write_seq
+                        last_wr_adv_t = time.perf_counter()
+
+                if send_ahead_cursor >= total_images:
+                    self.sock.settimeout(0.012)
+                    try:
+                        data, _ = self.sock.recvfrom(2048)
+                        parsed = parse_status_ack(data)
+                        if parsed is not None:
+                            ack = parsed
+                    except socket.timeout:
+                        pass
+
+            more = self._drain_pending_status()
+            if more is not None:
+                ack = more
+            if ack.write_seq > last_wr_seq:
+                last_wr_seq = ack.write_seq
+                last_wr_adv_t = time.perf_counter()
+
+            check_progress(ack)
+            if (ack.write_seq, ack.popped_images) != prev_prog:
+                last_adv_t = time.perf_counter()
+            elif (time.perf_counter() - last_adv_t) > 30.0:
+                raise TimeoutError(
+                    f"Gigabit Ethernet stream stalled for >30s: write_seq={ack.write_seq}, popped={ack.popped_images}"
+                )
+
+        check_progress(ack)
+        return ack

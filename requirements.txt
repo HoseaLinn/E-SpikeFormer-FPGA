@@ -1,0 +1,5 @@
+# Note: `run_eth.py` and `run_sd.py` require ONLY Python >= 3.9 standard library.
+# The packages below are needed only when packing raw ImageNet-1K JPEGs via
+# `python scripts/dataset/pack_imagenet_val.py --backend python`:
+numpy>=1.24.0
+Pillow>=10.0.0

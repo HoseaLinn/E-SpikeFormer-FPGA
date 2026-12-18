@@ -1,0 +1,6 @@
+the_ROM_image:
+{
+    [bootloader, destination_cpu=a53-0] ../sw/prebuilt/fsbl.elf
+    [destination_device=pl] spikformer_300mhz_r10s_26120901.bit
+    [destination_cpu=a53-0] ../sw/prebuilt/spikformer_sd.elf
+}

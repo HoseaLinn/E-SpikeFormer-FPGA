@@ -1,0 +1,68 @@
+{
+  "regions": [
+    {
+      "name": "STEM_W",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\stem_weight.bin",
+      "address": 520355840,
+      "bytes": 3136,
+      "sha256": "ce6f34e68c39b032b8a04527d3ce1b995bc505302f2499f703edc16575cc9b99"
+    },
+    {
+      "name": "STEM_B",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\stem_bias.bin",
+      "address": 520359936,
+      "bytes": 128,
+      "sha256": "84e52f9720c79ca01c6c66dbf34c305f61c5ef396f5e0df3a0f56b5bf31617e3"
+    },
+    {
+      "name": "CONV_W",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\conv_weight.bin",
+      "address": 536870912,
+      "bytes": 2074240,
+      "sha256": "37b61b5671d848cdccda8504a54db98416946bc36fa32d0a5d996226c200c6cb"
+    },
+    {
+      "name": "CONV_B",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\conv_bias.bin",
+      "address": 538951680,
+      "bytes": 7424,
+      "sha256": "e9288546751be657dd604307f46c41e70c7c40797f1bb38228ac1b4b44430902"
+    },
+    {
+      "name": "TF_W",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\tf_weight.bin",
+      "address": 538968064,
+      "bytes": 6168960,
+      "sha256": "036b66b8f6ebfbd655cf247aa0a919ff1b99f36d07133debac087f8f01d9394f"
+    },
+    {
+      "name": "TF_B",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\tf_bias.bin",
+      "address": 545259520,
+      "bytes": 83616,
+      "sha256": "dfb5c71b2fa0625a11d95d63ba91196f8b99cd14c95b3163fcbacd042a799ae9"
+    },
+    {
+      "name": "BPC",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\bpc.bin",
+      "address": 603979776,
+      "bytes": 13642056,
+      "sha256": "e96f603af36f9174f7aee2664d801a539d224d49480111040b1335267e6eb9b7"
+    },
+    {
+      "name": "CAMPAIGN10",
+      "path": "D:\\Spikformer_v12_DeepSeek\\zcu102_300mhz\\release\\zcu102_300mhz_20261107\\payloads\\campaign10.bin",
+      "address": 268435456,
+      "bytes": 2007040,
+      "sha256": "d5f1186678136dc11d1fd802674925990cc675a76fb73d8f283d5f90d7a8368e"
+    },
+    {
+      "name": "SAMPLE80",
+      "path": "D:\\Spikformer_v12_DeepSeek\\experiments\\20261111_p4\\campaign64_plus16.bin",
+      "address": 285212672,
+      "bytes": 16056320,
+      "sha256": "65c6db9fe7faba64ee8975e136c04ec7c7337f84d81d569072d10df245c244ec"
+    }
+  ],
+  "bytes": 40042920
+}

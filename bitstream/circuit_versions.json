@@ -1,0 +1,13 @@
+{
+  "default": "r10s",
+  "versions": {
+    "r10s": {
+      "description": "R10s 300.000 MHz Dual-Mode, 1GbE Ring & SD, WNS=+0.010ns",
+      "bitstream": "bitstream/spikformer_300mhz_r10s_26120901.bit",
+      "build_id": "0x26120901",
+      "clock_mhz": 300.0,
+      "transport": "eth",
+      "vivado_pl_power_w": 5.476
+    }
+  }
+}

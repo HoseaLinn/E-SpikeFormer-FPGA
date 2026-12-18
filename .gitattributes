@@ -1,0 +1,25 @@
+# FPGA and bare-metal deployment binaries
+*.bit binary
+*.bin binary
+*.BIN binary
+*.elf binary
+*.ELF binary
+*.xsa binary
+*.hwh binary
+
+# Deterministic LF line endings across Windows and Linux hosts
+*.py text eol=lf
+*.tcl text eol=lf
+*.sv text eol=lf
+*.v text eol=lf
+*.f text eol=lf
+*.xdc text eol=lf
+*.bd text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.ld text eol=lf
+*.m text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+*.bif text eol=lf
