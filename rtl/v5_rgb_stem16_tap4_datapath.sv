@@ -65,10 +65,9 @@ module v5_rgb_stem16_tap4_datapath #(
     logic input_valid_q;
     logic input_last_q;
 
-    // The attribute is intentionally local to the multiplier bank.  It
-    // documents the candidate's 192-DSP arithmetic intent without imposing a
-    // global DSP mapping policy on surrounding logic.
-    (* use_dsp = "yes" *)
+    // The 84 explicit DSPs supply the products. Keep the small residual
+    // and borrow adders out of the DSP columns.
+    (* use_dsp = "no" *)
     logic signed [PRODUCT_W-1:0]
         product_q [0:OUT_C-1][0:TAP_LANES-1][0:RGB_C-1];
     logic product_valid_q;
@@ -260,13 +259,69 @@ module v5_rgb_stem16_tap4_datapath #(
     // Capture operands in the DSP input registers on the original input
     // edge. PREG captures the product on the original product edge. Neither
     // arithmetic latency nor valid/reset semantics changes.
-    for (genvar oc=0;oc<OUT_C;oc++) begin:g_native_product_oc
-      for (genvar tap=0;tap<TAP_LANES;tap++) begin:g_native_product_tap
-        for (genvar rgb=0;rgb<RGB_C;rgb++) begin:g_native_product_rgb
-          wire signed [BW_X-1:0] x=pixel_q6_vec[(tap*RGB_C+rgb)*BW_X+:BW_X];
-          wire signed [BW_W-1:0] w=weight_q6_vec[((oc*TAP_LANES+tap)*RGB_C+rgb)*BW_W+:BW_W];
+    // A 7-wide row arrives as four taps then three. Share tap 3 between
+    // output halves, delaying its top eight channels to the padding beat.
+    // The phase advances only for accepted groups, including across stalls.
+    logic second_input, second_product;
+    logic [3*BW_X-1:0] saved_pixels;
+    logic [8*3*BW_W-1:0] saved_weights;
+    logic [PRODUCT_W-1:0] fourth [0:7][0:2];
+    always_ff @(posedge clk) begin
+        if (accept_group) begin
+            second_input <= accepted_groups[0];
+            if (!accepted_groups[0]) begin
+                saved_pixels <= pixel_q6_vec[9*BW_X+:3*BW_X];
+                for(int h=0;h<8;h++)
+                    saved_weights[h*3*BW_W+:3*BW_W] <= weight_q6_vec[((8+h)*12+9)*BW_W+:3*BW_W];
+            end
+        end
+        if (input_valid_q) second_product <= second_input;
+    end
+`ifdef V5_SIM_ASSERTS
+    always @(posedge clk) if(rst_n && !clear && accept_group && accepted_groups[0]) begin
+        if(|pixel_q6_vec[9*BW_X+:3*BW_X])
+            for(int o=0;o<16;o++) if(|weight_q6_vec[(o*12+9)*BW_W+:3*BW_W])
+                $fatal(1,"STEM_NONZERO_PADDING");
+    end
+`endif
+    // Each DSP handles two channels with the same pixel.  Split the low
+    // weight as 128*signed(w[9:7])+unsigned(w[6:0]) so both weights
+    // retain their entire signed-10 range, even for a different model.
+    for (genvar slot=0;slot<8;slot++) begin:g_pair
+      localparam integer LO=(slot/4)*8+(slot%4);
+      localparam integer HI=LO+4;
+      for (genvar tap=0;tap<4;tap++) begin:g_tap
+        for (genvar rgb=0;rgb<3;rgb++) begin:g_rgb
+          if (tap==3) begin:g_split
+              assign product_q[LO][tap][rgb] = second_product==(LO>=8) ? fourth[LO%8][rgb] : '0;
+              assign product_q[HI][tap][rgb] = second_product==(HI>=8) ? fourth[HI%8][rgb] : '0;
+          end
+          if (tap!=3 || slot<4) begin:g_physical
+          wire signed [9:0] x0=pixel_q6_vec[(tap*3+rgb)*10+:10];
+          wire [9:0] wl=weight_q6_vec[((LO*4+tap)*3+rgb)*10+:10];
+          wire [9:0] wh=weight_q6_vec[((HI*4+tap)*3+rgb)*10+:10];
+          wire use_saved=(tap==3 && accepted_groups[0]);
+          wire signed [9:0] x=use_saved ? saved_pixels[rgb*10+:10] : x0;
+          wire [9:0] lo=use_saved ? saved_weights[((LO%8)*3+rgb)*10+:10] : wl;
+          wire [9:0] hi=use_saved ? saved_weights[((HI%8)*3+rgb)*10+:10] : wh;
           wire [47:0] p;
-          assign product_q[oc][tap][rgb]=p[PRODUCT_W-1:0];
+          logic signed [9:0] x_q;
+          logic signed [2:0] upper_q;
+          (* use_dsp="no" *) logic signed [12:0] delta;
+          always_ff @(posedge clk) begin
+              if (accept_group) begin x_q<=x; upper_q<=$signed(lo[9:7]); end
+              if (input_valid_q) delta<=x_q*upper_q;
+          end
+          // |x * lo[6:0]| <= 65024. p[16] is its borrow into hi.
+          (* use_dsp="no" *) wire [19:0] low_result={{3{p[16]}},p[16:0]}+{delta,7'd0};
+          (* use_dsp="no" *) wire [19:0] high_result=p[36:17]+20'(p[16]);
+          if (tap==3) begin
+              assign fourth[LO][rgb]=low_result;
+              assign fourth[HI][rgb]=high_result;
+          end else begin
+              assign product_q[LO][tap][rgb]=low_result;
+              assign product_q[HI][tap][rgb]=high_result;
+          end
           (* DONT_TOUCH="TRUE" *) DSP48E2 #(
             .AREG(1),.ACASCREG(1),.BREG(1),.BCASCREG(1),.MREG(0),.PREG(1),
             .ADREG(0),.ALUMODEREG(0),.CARRYINREG(0),.CARRYINSELREG(0),
@@ -275,7 +330,7 @@ module v5_rgb_stem16_tap4_datapath #(
             .PREADDINSEL("A"),.USE_MULT("MULTIPLY"),.USE_SIMD("ONE48"),
             .USE_PATTERN_DETECT("NO_PATDET"),.AUTORESET_PATDET("NO_RESET")
           ) u_product (
-            .CLK(clk),.A({{(30-BW_X){x[BW_X-1]}},x}),.B({{(18-BW_W){w[BW_W-1]}},w}),
+            .CLK(clk),.A({{3{hi[9]}},hi,10'd0,lo[6:0]}),.B({{8{x[9]}},x}),
             .C(48'b0),.D(27'b0),.ACIN(30'b0),.BCIN(18'b0),.PCIN(48'b0),
             .ALUMODE(4'b0),.INMODE(5'b0),.OPMODE(9'b000000101),
             .CARRYIN(1'b0),.CARRYINSEL(3'b0),.CARRYCASCIN(1'b0),.MULTSIGNIN(1'b0),
@@ -288,6 +343,7 @@ module v5_rgb_stem16_tap4_datapath #(
             .P(p),.ACOUT(),.BCOUT(),.PCOUT(),.CARRYCASCOUT(),.CARRYOUT(),
             .XOROUT(),.MULTSIGNOUT(),.OVERFLOW(),.UNDERFLOW(),.PATTERNDETECT(),.PATTERNBDETECT()
           );
+          end
         end
       end
     end

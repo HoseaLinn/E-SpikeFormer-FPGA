@@ -39,7 +39,8 @@ module v5_p24_transformer_snn_core #(
     parameter integer CLEAR_INPUT_PREQUALIFIED = 0,
     parameter integer ENABLE_R7_COARSE_CLOCK_GATING = 0,
     parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0,
-    parameter bit ENABLE_R7_POSTPROCESS_HOLD = 1'b0
+    parameter bit ENABLE_R7_POSTPROCESS_HOLD = 1'b0,
+    parameter integer STATIC_SHARED_ARRAY = 0
 )(
     input  logic clk,
     input  logic rst_n,
@@ -612,7 +613,7 @@ module v5_p24_transformer_snn_core #(
     logic [63:0] operand_final_flush_wait_cycles;
     logic [63:0] operand_flush_collision_attempts;
 
-    logic q_req_valid;
+    logic q_req_valid, q_read_window;
     logic q_req_ready;
     logic [2:0] q_req_head;
     logic [POS_W-1:0] q_req_position;
@@ -1566,10 +1567,15 @@ module v5_p24_transformer_snn_core #(
         end
     end
 
+    wire att_share_valid;
+    wire [863:0] att_share_a;
+    wire [95:0] att_share_b;
+    wire [895:0] att_share_p;
     v5_p24_transformer_weighted_layer #(
         .ENABLE_R7_COARSE_CLOCK_GATING(ENABLE_R7_COARSE_CLOCK_GATING),
         .ENABLE_R8_TF_ZERO_ISOLATION(ENABLE_R8_TF_ZERO_ISOLATION),
         .ENABLE_R7_POSTPROCESS_HOLD(ENABLE_R7_POSTPROCESS_HOLD),
+        .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
         .ENABLE_TF_PRIVATE_LINEAR(ENABLE_TF_PRIVATE_LINEAR),
         .PRIVATE_SPATIAL_LANES(TF_PRIVATE_SPATIAL_LANES),
         .TF_DW_TAPS_PER_PE(TF_DW_TAPS_PER_PE),
@@ -1590,6 +1596,9 @@ module v5_p24_transformer_snn_core #(
             ENABLE_G3_RESIDENT_VALID_CONSUMER_COLAUNCH),
         .ENABLE_RUNTIME_RESIDENT_CONSUMER_COUNT(1)
     ) u_weighted_layer (
+        .att_share_valid(att_share_valid),.att_share_a(att_share_a),
+        .att_share_b(att_share_b),.att_share_p(att_share_p),
+
         .tf_support_full_positions(tf_support_full_positions),
         .winograd_layer_enable(winograd_layer_enable),
         .clk(clk), .rst_n(rst_n),
@@ -1883,7 +1892,7 @@ module v5_p24_transformer_snn_core #(
         .q_context_dk(operand_q_context_dk),
         .q_context_generation(operand_q_context_generation),
         .k_valid(operand_k_valid), .v_valid(operand_v_valid),
-        .q_req_valid(q_req_valid), .q_req_ready(q_req_ready),
+        .q_req_valid(q_req_valid), .q_req_ready(q_req_ready), .q_read_window(q_read_window),
         .q_req_context_slot(attention_cfg_context_slot),
         .q_req_generation(attention_cfg_generation),
         .q_req_head(q_req_head), .q_req_position(q_req_position),
@@ -2018,6 +2027,9 @@ module v5_p24_transformer_snn_core #(
             ENABLE_QCTX_SLOT_RECYCLE_COISSUE),
         .ENABLE_CONTEXT_TILE_FUSION(ENABLE_CONTEXT_TILE_FUSION)
     ) u_attention_core (
+        .att_share_valid(att_share_valid),.att_share_a(att_share_a),
+        .att_share_b(att_share_b),.att_share_p(att_share_p),
+
         .clk(attn_clk), .rst_n(rst_n),
         .clear(attention_clear_to_core), .clear_ready(attention_clear_ready_raw),
         .start_valid(attention_start_to_core),
@@ -2029,7 +2041,7 @@ module v5_p24_transformer_snn_core #(
         .operand_v_valid(operand_v_valid), .operand_fault(operand_fault),
         .busy(attention_busy), .done(attention_done),
         .fault(attention_fault), .state(attention_state),
-        .q_req_valid(q_req_valid), .q_req_ready(q_req_ready),
+        .q_req_valid(q_req_valid), .q_req_ready(q_req_ready), .q_read_window(q_read_window),
         .q_req_head(q_req_head), .q_req_position(q_req_position),
         .q_req_dk(q_req_dk), .q_rsp_valid(q_rsp_valid),
         .q_rsp_ready(q_rsp_ready), .q_rsp_data(q_rsp_data),

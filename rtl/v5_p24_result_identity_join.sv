@@ -618,14 +618,22 @@ module v5_p24_result_identity_join #(
                 default: input_count_q <= input_count_q;
             endcase
 
-            if (track_push) begin
+            // Stage metadata into the free tail slot. A stalled head can
+            // rewrite that slot without publishing an entry. The write
+            // pointer advances only on the original accepted handshake.
+            if (track_space && head_valid) begin
                 track_mask[track_wr_ptr_q] <= head_mask;
                 track_position[track_wr_ptr_q] <= head_position;
                 track_output_base[track_wr_ptr_q] <= head_output_base;
                 track_output_tile[track_wr_ptr_q] <= head_output_tile;
                 track_tile_tag[track_wr_ptr_q] <= head_tile_tag;
-                track_wr_ptr_q <= track_next_ptr(track_wr_ptr_q);
             end
+            if (track_push)
+                track_wr_ptr_q <= track_next_ptr(track_wr_ptr_q);
+`ifdef V5_SIM_ASSERTS
+            if (track_space && head_valid && track_valid && track_wr_ptr_q == track_rd_ptr_q)
+                $fatal(1,"TRACK_SPECULATIVE_OVERWRITE");
+`endif
             if (track_pop)
                 track_rd_ptr_q <= track_next_ptr(track_rd_ptr_q);
             if (out_stage_drain)

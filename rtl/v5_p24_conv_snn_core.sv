@@ -1542,7 +1542,7 @@ module v5_p24_conv_snn_core #(
     wire current_dual_position = (ENABLE_DUAL_POSITION != 0) &&
         (ENABLE_ACTIVATION_ZERO_GROUP_SKIP == 0) &&
         (ENABLE_G2_EXACT_EVENT_SUPPORT == 0) &&
-        !cur_depthwise_q && !current_winograd_f23 &&
+        !cur_depthwise_q && !current_winograd_f23 && !w2d_for_slot(OP_W'(cur_logical_op_q)) &&
         (cur_input_channels_q != CHANNEL_W'(3)) &&
         (cur_group_count_q >= GROUP_COUNT_W'(2)) &&
         !cur_output_w_q[0] && !cur_positions_q[0] &&
@@ -2009,6 +2009,7 @@ module v5_p24_conv_snn_core #(
                               provider_load_ready;
 
     v5_p24_conv_banked_window_provider #(
+        .EXCLUSIVE_LOAD_PHASE(1),
         .ENABLE_R7_COARSE_CLOCK_GATING(ENABLE_R7_COARSE_CLOCK_GATING),
         .ENABLE_GENERATION_GEOMETRY_PREDECODE(1),
         .ENABLE_DUAL_POSITION(ENABLE_DUAL_POSITION),
@@ -2093,6 +2094,7 @@ module v5_p24_conv_snn_core #(
         .phase_raw_rd_rsp_tag(phase_provider_raw_rd_rsp_tag),
         .phase_raw_rd_rsp_data(phase_provider_raw_rd_rsp_data),
         .phase_raw_rd_idle(phase_provider_raw_rd_idle),
+        .load_phase_active(state_is_preload_ctrl_q || state_is_promote_ctrl_q),
         .load_valid(provider_load_valid), .load_ready(provider_load_ready),
         .load_row(provider_load_row), .load_column(provider_load_column),
         .load_channel_tile(provider_load_tile),

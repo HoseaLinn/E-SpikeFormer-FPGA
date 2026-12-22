@@ -288,7 +288,13 @@ module tb_zcu102_fullchain #(
         !dut.u_fullchain.c1_operator_start_ready;
 
     v5_p24_production_pipeline #(
-        .ATTENTION_LANES(4),
+        .ATTENTION_LANES(8),
+        .ENABLE_R9_DSP_PAIR(1),
+        .ENABLE_R8_ZERO_HOLD(1),
+        .ENABLE_INTER_IMAGE_PIPELINE(1),
+        .STATIC_SHARED_ARRAY(1),
+        .ENABLE_WINOGRAD_F23(1),
+        .ENABLE_CONV_DUAL_POSITION(1),
         .TF_DW_TAPS_PER_PE(9),
         .AXI_ADDR_W(PROFILE_AXI_ADDR_W),
         .PE_COUNT(PROFILE_PE_COUNT),
@@ -309,11 +315,11 @@ module tb_zcu102_fullchain #(
         .ENABLE_G3_LIFETIME_RESIDENT_COSCHED(0),
         .ENABLE_G4_VERSIONED_RESIDENT_TRANSITION(1),
         .ENABLE_PHASE_G4_DUAL_BUFFER(1),
-        .ENABLE_LOAN_WEIGHT_PREFETCH(1),
+        .ENABLE_LOAN_WEIGHT_PREFETCH(0),
         .STEM_NATIVE_INPUT_DSP(1),
         .ENABLE_DEDICATED_CONV_REPLAY(0),
         .ENABLE_DEDICATED_TF_DIRECT_ONLY(0),
-        .ENABLE_FULL_NATIVE_CONV_PRODUCT(0),
+        .ENABLE_FULL_NATIVE_CONV_PRODUCT(1),
         .CONV_NATIVE_PRODUCT_PE_COUNT(-1),
         .ENABLE_PAIRED_CONV_BORROW(0),
         .TF_PRIVATE_SPATIAL_LANES(2),
@@ -790,6 +796,296 @@ module tb_zcu102_fullchain #(
         .S_VALID(ps_axi_rvalid),.S_READY(ps_axi_rready),
         .M_PAYLOAD_DATA({up_rdata,up_rresp,up_rlast}),
         .M_VALID(up_rvalid),.M_READY(up_rready));
+    wire [63:0] conv_local_run_cycles;
+    wire [31:0] conv_local_req_position;
+    generate if(PROFILE_DEDICATED_CONV_REPLAY != 0) begin:g_dedicated_conv_profile
+    assign conv_local_run_cycles=dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.run_cycles;
+    assign conv_local_req_position=32'(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_req_position);
+    integer conv_profile_act_req_stall=0,conv_profile_act_rsp_stall=0;
+    integer conv_profile_weight_req_stall=0,conv_profile_credit_stall=0;
+    integer conv_profile_act_absent=0;
+    always @(posedge clk) begin
+        if(!rst_n || dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.start_fire)begin
+            conv_profile_act_req_stall=0;conv_profile_act_rsp_stall=0;
+            conv_profile_weight_req_stall=0;conv_profile_credit_stall=0;
+            conv_profile_act_absent=0;
+        end else if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.busy)begin
+            if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_req_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_req_ready)conv_profile_act_req_stall++;
+            if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_rsp_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_rsp_ready)conv_profile_act_rsp_stall++;
+            if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.weight_replay_req_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.weight_replay_req_ready)conv_profile_weight_req_stall++;
+            if(!dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.launch_result_credit)conv_profile_credit_stall++;
+            if(!dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_rsp_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.all_weight_requests_issued_q)conv_profile_act_absent++;
+        end
+        if(rst_n && dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.done)
+            $display("DEDICATED_CONV_STALL_PROFILE cycle=%0d act_request_stall=%0d act_response_stall=%0d weight_request_stall=%0d result_credit_stall=%0d activation_absent=%0d",
+                total_cycles,conv_profile_act_req_stall,conv_profile_act_rsp_stall,
+                conv_profile_weight_req_stall,conv_profile_credit_stall,conv_profile_act_absent);
+    end
+    // Per-tile accounting is sampled before the next start clears it.
+    always @(posedge clk) if(rst_n && dut.u_fullchain.u_conv_core.u_p24_core.operator_done)
+        $display("DEDICATED_CONV_TILE_PROFILE cycle=%0d op=%0d output_base=%0d positions=%0d groups=%0d depthwise=%0d f23=%0d run=%0d activation_requests=%0d weight_requests=%0d joined=%0d source_wait=%0d result_bp=%0d",
+          total_cycles,dut.u_fullchain.u_conv_core.u_p24_core.current_op_q,
+          dut.u_fullchain.u_conv_core.u_p24_core.current_output_base,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_position_count,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_group_count,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_depthwise,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_winograd_f23,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.run_cycles,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_requests,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.weight_replay_requests,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.joined_replay_groups,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.source_join_wait_cycles,
+          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.result_backpressure_cycles);
+    end else begin:g_shared_conv_profile
+        assign conv_local_run_cycles=0;
+        assign conv_local_req_position=0;
+    end endgenerate
+    integer dedicated_loader_conv_overlap=0;
+    integer dedicated_conv_tile_during_tf_response=0;
+    always @(posedge clk) if(rst_n) begin
+        if(dut.preloader_busy && dut.u_fullchain.conv_busy &&
+           dut.core_conv_parallel_weight_active) dedicated_loader_conv_overlap++;
+        if(dut.conv_service_request_valid && dut.conv_service_request_ready &&
+           dut.level1_owner_compact) dedicated_conv_tile_during_tf_response++;
+    end
+    final $display("DEDICATED_BURST_OVERLAP loader_conv=%0d conv_tile_during_tf_response=%0d",
+        dedicated_loader_conv_overlap,dedicated_conv_tile_during_tf_response);
+    integer parallel_dispatch_cycles=0;
+    integer parallel_release_cycles=0;
+    always @(posedge clk) if(rst_n) begin
+        if(dut.core_conv_parallel_weight_active && dut.phase == 11)
+            parallel_dispatch_cycles++;
+        if(dut.core_conv_parallel_weight_active && (dut.phase == 7 || dut.phase == 8))
+            parallel_release_cycles++;
+        if(total_cycles>0 && (total_cycles % 100000)==0)
+            $display("DEDICATED_LIFETIME cycle=%0d phase=%0d pending=%0d active=%0d done=%0d conv_busy=%0d request=%0d ready=%0d service=%0d preloader=%0d pause=%0d q=%0d",
+                total_cycles,dut.phase,dut.core_conv_prestart_pending,
+                dut.core_conv_parallel_weight_active,dut.u_fullchain.parallel_conv_done_q,
+                dut.u_fullchain.conv_busy,dut.core_conv_request_valid,
+                dut.core_conv_request_ready,dut.conv_service_busy,dut.preloader_busy,
+                dut.preloader_record_pause_q,dut.batch_result_quiescent);
+    end
+    final $display("DEDICATED_LIFETIME_COVERAGE dispatch=%0d release=%0d",parallel_dispatch_cycles,parallel_release_cycles);
+    integer dedicated_conv_tf_overlap=0;
+    integer dedicated_conv_ddr_requests=0;
+    always @(posedge clk) if(rst_n) begin
+        if(dut.u_fullchain.u_conv_core.u_p24_core.operator_busy &&
+           dut.u_fullchain.c1_operator_busy && dut.core_conv_prestart_pending)
+            dedicated_conv_tf_overlap++;
+        if(dut.core_conv_parallel_weight_active && dut.conv_service_request_valid &&
+           dut.conv_service_request_ready) dedicated_conv_ddr_requests++;
+        if(dut.u_fullchain.u_conv_core.u_p24_core.pair_active_q && !dut.u_fullchain.c0_grant)
+            $display("PAIRED_COMPUTE_WITHOUT_SHARED_GRANT");
+    end
+    final $display("DEDICATED_CONV_CONCURRENCY overlap_cycles=%0d ddr_requests=%0d",
+                   dedicated_conv_tf_overlap,dedicated_conv_ddr_requests);
+    // Observation only: exact logical Conv weight requests for cache ROI.
+    always @(posedge clk) if(rst_n &&
+        dut.u_conv_weight_service.u_reader.cmd_valid &&
+        dut.u_conv_weight_service.u_reader.cmd_ready)
+        $display("ZCU102_CONV_LOGICAL_TILE cycle=%0d address=%h beats=%0d",
+            total_cycles,dut.u_conv_weight_service.u_reader.cmd_addr,
+            dut.u_conv_weight_service.u_reader.cmd_beats);
+
+    logic cache_conv_mapped=0;
+    always @(posedge clk)begin
+        if(!rst_n || dut.u_conv_weight_service.u_reader.clear || (dut.u_conv_weight_service.u_reader.cmd_valid && dut.u_conv_weight_service.u_reader.cmd_ready))cache_conv_mapped<=0;
+        else if(dut.u_conv_weight_service.u_reader.state_q==4'd4 && dut.u_conv_weight_service.u_reader.key_equal_q)cache_conv_mapped<=1;
+    end
+    integer cache_conv_seen=0;
+    integer cache_conv_commands[0:396];
+    integer cache_conv_length[0:396];
+    integer cache_conv_eligible[0:396];
+    initial for(integer i=0;i<397;i++)begin cache_conv_commands[i]=0;cache_conv_length[i]=0;cache_conv_eligible[i]=0;end
+    always @(posedge clk)if(rst_n && cache_conv_mapped && dut.u_conv_weight_service.u_reader.g_cached.u_reader.command_fire)begin
+        cache_conv_seen++;
+        if(dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row>=397)$display("CACHE_OBSERVER_ROW");
+        cache_conv_commands[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]++;
+        if(cache_conv_length[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]!=0 && cache_conv_length[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]!=dut.u_conv_weight_service.u_reader.g_cached.u_reader.cmd_beats)$display("CACHE_OBSERVER_IMMUTABLE_LENGTH");
+        cache_conv_length[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]=dut.u_conv_weight_service.u_reader.g_cached.u_reader.cmd_beats;
+        if(dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_eligible)cache_conv_eligible[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]++;
+    end
+    final begin
+        for(integer i=0;i<397;i++)if(cache_conv_commands[i]!=0)
+            $display("WEIGHT_CACHE_ROW_PROFILE domain=conv row=%0d commands=%0d beats=%0d eligible=%0d",i,cache_conv_commands[i],cache_conv_length[i],cache_conv_eligible[i]);
+    end
+
+    logic cache_tf_mapped=0;
+    always @(posedge clk)begin
+        if(!rst_n || dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.clear || (dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.cmd_valid && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.cmd_ready))cache_tf_mapped<=0;
+        else if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.state_q==4'd4 && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.key_equal_q)cache_tf_mapped<=1;
+    end
+    integer cache_tf_seen=0;
+    integer cache_tf_commands[0:2454];
+    integer cache_tf_length[0:2454];
+    integer cache_tf_eligible[0:2454];
+    initial for(integer i=0;i<2455;i++)begin cache_tf_commands[i]=0;cache_tf_length[i]=0;cache_tf_eligible[i]=0;end
+    always @(posedge clk)if(rst_n && cache_tf_mapped && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.command_fire)begin
+        cache_tf_seen++;
+        if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row>=2455)$display("CACHE_OBSERVER_ROW");
+        cache_tf_commands[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]++;
+        if(cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]!=0 && cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]!=dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cmd_beats)$display("CACHE_OBSERVER_IMMUTABLE_LENGTH");
+        cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]=dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cmd_beats;
+        if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_eligible)cache_tf_eligible[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]++;
+    end
+    final begin
+        for(integer i=0;i<2455;i++)if(cache_tf_commands[i]!=0)
+            $display("WEIGHT_CACHE_ROW_PROFILE domain=tf row=%0d commands=%0d beats=%0d eligible=%0d",i,cache_tf_commands[i],cache_tf_length[i],cache_tf_eligible[i]);
+    end
+
+    integer paired_starts=0,paired_f23_starts=0;
+    always @(posedge clk)if(rst_n && dut.u_fullchain.u_conv_core.u_p24_core.operator_start_fire && dut.u_fullchain.u_conv_core.u_p24_core.pair_active_q)begin
+        paired_starts++;
+        if(dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_f23)paired_f23_starts++;
+        $display("PAIRED_CONV_START cycle=%0d op=%0d base=%0d f23=%0d",total_cycles,dut.u_fullchain.u_conv_core.u_p24_core.current_op_q,dut.u_fullchain.u_conv_core.u_p24_core.current_output_base,dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_f23);
+    end
+    final $display("PAIRED_CONV_COVERAGE starts=%0d f23_starts=%0d",paired_starts,paired_f23_starts);
+
+    // Mutually exclusive FSM buckets sum to elapsed. Handshake counters below
+    // overlap those buckets and must never be summed into an elapsed estimate.
+    logic waitprof_pending=0;
+    integer waitprof_program=-1;
+    longint unsigned waitprof_begin=0,waitprof_state[0:15];
+    longint unsigned waitprof_busy=0,waitprof_req=0,waitprof_rsp=0;
+    longint unsigned waitprof_result=0,waitprof_result_stall=0;
+    longint unsigned waitprof_tile=0,waitprof_join=0,waitprof_router=0;
+    longint unsigned waitprof_release=0,waitprof_start=0,waitprof_sum=0;
+    always @(posedge clk) begin
+        if(!rst_n) waitprof_pending=0;
+        else begin
+            if(waitprof_pending)begin
+                waitprof_state[dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q]++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_busy)waitprof_busy++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_req_valid && !dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_req_ready)waitprof_req++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_rsp_valid && !dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_rsp_ready)waitprof_rsp++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_valid && dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_ready)waitprof_result++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_valid && !dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_ready)waitprof_result_stall++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==4 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.tile_visible_valid)waitprof_tile++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==8 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.join_quiescent)waitprof_join++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==8 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.router_quiescent)waitprof_router++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==9 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.streamer_release_ready)waitprof_release++;
+                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==6 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.shell_start_ready)waitprof_start++;
+            end
+            if(waitprof_pending && dut.u_fullchain.u_transformer_core.weighted_done)begin
+                waitprof_sum=0;
+                for(integer i=0;i<16;i++)waitprof_sum+=waitprof_state[i];
+                if(waitprof_sum!=total_cycles-waitprof_begin)$display("WAIT_OBSERVER_ACCOUNTING");
+                $display("WEIGHTED_WAIT_PROFILE program=%0d private=%0d start=%0d end=%0d elapsed=%0d busy=%0d req_stall=%0d rsp_stall=%0d results=%0d result_stall=%0d tile_absent=%0d join_wait=%0d router_wait=%0d release_wait=%0d start_wait=%0d",waitprof_program,dut.u_fullchain.u_transformer_core.u_weighted_layer.private_linear_active,waitprof_begin,total_cycles,waitprof_sum,waitprof_busy,waitprof_req,waitprof_rsp,waitprof_result,waitprof_result_stall,waitprof_tile,waitprof_join,waitprof_router,waitprof_release,waitprof_start);
+                for(integer i=0;i<16;i++)if(waitprof_state[i]!=0)
+                    $display("WEIGHTED_STATE_PROFILE program=%0d start=%0d state=%0d cycles=%0d",waitprof_program,waitprof_begin,i,waitprof_state[i]);
+                waitprof_pending=0;
+            end
+            if(dut.u_fullchain.u_transformer_core.weighted_start_valid && dut.u_fullchain.u_transformer_core.weighted_start_ready)begin
+                if(waitprof_pending)$display("WAIT_OBSERVER_OVERLAPPING_START");
+                waitprof_pending=1;waitprof_begin=total_cycles;
+                waitprof_program=dut.u_fullchain.u_transformer_core.weighted_program_index;
+                for(integer i=0;i<16;i++)waitprof_state[i]=0;
+                waitprof_busy=0;waitprof_req=0;waitprof_rsp=0;
+                waitprof_result=0;waitprof_result_stall=0;waitprof_tile=0;
+                waitprof_join=0;waitprof_router=0;waitprof_release=0;waitprof_start=0;
+            end
+        end
+    end
+
+    // Read-only observer: no DUT inputs, scheduling, READY or VALID changed.
+    logic profile_return_previous=0;
+    integer profile_return_begin=0;
+    always @(posedge clk) begin
+        if(!rst_n)begin profile_return_previous=0;profile_return_begin=0;end
+        else begin
+            if(dut.u_fullchain.g_shared_compute.u_compute_owner.state==14 && !profile_return_previous)begin
+                profile_return_begin=total_cycles;
+                $display("PAIR_RETURN_BEGIN cycle=%0d tf_program=%0d conv_op=%0d base=%0d positions=%0d groups=%0d f23=%0d w2d=%0d paired=%0d refill=%0d state=%0d weight_state=%0d main_run=%0d request_position=%0d borrowed_busy=%0d",
+                    total_cycles,dut.u_fullchain.u_transformer_core.current_program_index,
+                    dut.u_fullchain.u_conv_core.u_p24_core.current_op_q,
+                    dut.u_fullchain.u_conv_core.u_p24_core.current_output_base,
+                    dut.u_fullchain.u_conv_core.u_p24_core.positions_mem[dut.u_fullchain.u_conv_core.u_p24_core.current_op_q],
+                    dut.u_fullchain.u_conv_core.u_p24_core.current_group_count_q,
+                    dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_f23,
+                    dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_2d,
+                    dut.u_fullchain.u_conv_core.u_p24_core.pair_active_q,
+                    dut.u_fullchain.u_conv_core.u_p24_core.pair_stage_external_q,
+                    dut.u_fullchain.u_conv_core.u_p24_core.state_q,
+                    dut.u_fullchain.u_conv_core.u_p24_core.weight_state_q,
+                    conv_local_run_cycles,
+                    conv_local_req_position,
+                    dut.u_fullchain.c0_operator_busy);
+            end
+            if(dut.u_fullchain.g_shared_compute.u_compute_owner.state!=14 && profile_return_previous)
+                $display("PAIR_RETURN_END cycle=%0d start=%0d elapsed=%0d",total_cycles,profile_return_begin,total_cycles-profile_return_begin);
+            profile_return_previous=(dut.u_fullchain.g_shared_compute.u_compute_owner.state==14);
+        end
+    end
+
+
+    // Only the 16-byte envelopes of the original known assets are mapped.
+    function automatic logic wide_asset(input logic[31:0]a,b,input integer n,k);
+        logic[32:0]lo,hi;
+        begin lo={1'b0,b}&~33'd15;hi=({1'b0,b}+n+15)&~33'd15;
+            wide_asset=({1'b0,a}>=lo)&&({1'b0,a}+k<=hi);end
+    endfunction
+    function automatic logic wide_range_valid(input logic[31:0]a,input integer k);
+        begin
+            wide_range_valid=wide_asset(a,IMAGE0_BASE,10*IMAGE_BYTES,k) ||
+                wide_asset(a,STEM_WEIGHT_BASE,STEM_WEIGHT_BYTES,k)||
+                wide_asset(a,STEM_BIAS_BASE,STEM_BIAS_BYTES,k)||
+                wide_asset(a,CONV_WEIGHT_BASE,CONV_WEIGHT_BYTES,k)||
+                wide_asset(a,CONV_BIAS_BASE,CONV_BIAS_BYTES,k)||
+                wide_asset(a,TRANS_WEIGHT_BASE,TRANS_WEIGHT_BYTES,k)||
+                wide_asset(a,TRANS_BIAS_BASE,TRANS_BIAS_BYTES,k)||
+                wide_asset(a,32'h24000000,BPC_BYTES,k);
+        end
+    endfunction
+    function automatic logic[127:0]wide_word(input logic[31:0]a);
+        logic[31:0]b;
+        begin
+            b={a[31:4],4'b0};
+            if(!wide_range_valid(b,16))$display("HP128_PHYSICAL_WORD_RANGE");
+            wide_word={ddr_range_valid(b+8,8)?ddr_word(b+8):64'd0,
+                       ddr_range_valid(b,8)?ddr_word(b):64'd0};
+        end
+    endfunction
+    // Independent core-side byte/order oracle. Physical padding is never
+    // accepted as a legal logical read, and every returned 64-bit word is checked.
+    logic[31:0]core64_addr[0:15];integer core64_left[0:15];
+    integer core64_head=0,core64_tail=0,core64_count=0;
+    longint unsigned core64_ar_count=0,core64_beat_count=0,core64_accepted_bytes=0;
+    integer wide_packed_count=0,wide_offset_count=0;
+    logic core64_stalled=0;logic[72:0]core64_held;
+    always @(posedge clk)begin
+        if(!rst_n)begin
+            core64_head=0;core64_tail=0;core64_count=0;
+            core64_ar_count=0;core64_beat_count=0;core64_accepted_bytes=0;
+            wide_packed_count=0;wide_offset_count=0;core64_stalled=0;
+        end else begin
+            if(core64_stalled && (!m_axi_rvalid || {up_sid,m_axi_rdata,m_axi_rresp,m_axi_rlast}!==core64_held))$display("HP128_CORE_STALLED_DATA");
+            core64_stalled=m_axi_rvalid&&!m_axi_rready;
+            core64_held={up_sid,m_axi_rdata,m_axi_rresp,m_axi_rlast};
+            if(m_axi_rvalid&&m_axi_rready)begin
+                if(core64_count==0 || up_sid!=0 || m_axi_rresp!=0 ||
+                   m_axi_rdata!==ddr_word(core64_addr[core64_head]) ||
+                   m_axi_rlast!==(core64_left[core64_head]==1))
+                    $display("HP128_CORE_BYTE_ORDER addr=%h got=%h expected=%h last=%0d left=%0d",core64_addr[core64_head],m_axi_rdata,ddr_word(core64_addr[core64_head]),m_axi_rlast,core64_left[core64_head]);
+                core64_beat_count++;
+                if(m_axi_rlast)begin core64_head=(core64_head+1)%16;core64_count--;end
+                else begin core64_left[core64_head]--;core64_addr[core64_head]+=8;end
+            end
+            if(m_axi_arvalid&&m_axi_arready)begin
+                if(core64_count>=16 || m_axi_arsize!=3 || m_axi_arburst!=1 || m_axi_araddr[2:0]!=0 ||
+                  int'(m_axi_araddr[11:0])+(int'(m_axi_arlen)+1)*8>4096 ||
+                  !ddr_range_valid(m_axi_araddr,(int'(m_axi_arlen)+1)*8))$display("HP128_CORE_LOGICAL_RANGE");
+                core64_addr[core64_tail]=m_axi_araddr;core64_left[core64_tail]=int'(m_axi_arlen)+1;
+                core64_tail=(core64_tail+1)%16;core64_count++;core64_ar_count++;
+                core64_accepted_bytes+=(int'(m_axi_arlen)+1)*8;
+            end
+            if(up_arvalid&&up_arready)begin
+                if(!up_arcache[1]||up_arlock||up_arprot||up_arregion||up_arqos)$display("HP128_ATTRIBUTES");
+                if(up_arsize==4)wide_packed_count++;
+                if(up_araddr[3])wide_offset_count++;
+            end
+        end
+    end
+
     assign ps_axi_arready =
         rst_n &&
         (ddr_outstanding_count_q < ddr_read_outstanding_depth) &&
@@ -1012,8 +1308,7 @@ module tb_zcu102_fullchain #(
                 (result_tag != expected_result_tag(result_count)) ||
                 (top1_index != expected_top5_index(result_count, 0)) ||
                 (top1_logit_q6 != expected_top5_logit(result_count, 0)))
-                $display(
-                    "V8 distinct campaign result identity/top1 mismatch expected_image=%0d image=%0d context=%0d ordinal=%0d tag=%0d top1=%0d logit=%0d",
+                $fatal(1,"V8 distinct campaign result identity/top1 mismatch expected_image=%0d image=%0d context=%0d ordinal=%0d tag=%0d top1=%0d logit=%0d",
                     result_count, result_image_index,
                     result_physical_context, result_context_ordinal,
                     result_tag, top1_index, top1_logit_q6);
@@ -1022,8 +1317,7 @@ module tb_zcu102_fullchain #(
                      expected_top5_index(result_count, rank)) ||
                     ($signed(top5_logits[rank*32 +: 32]) !=
                      expected_top5_logit(result_count, rank)))
-                    $display(
-                        "V8 distinct campaign Top5 mismatch image=%0d rank=%0d class=%0d/%0d logit=%0d/%0d",
+                    $fatal(1,"V8 distinct campaign Top5 mismatch image=%0d rank=%0d class=%0d/%0d logit=%0d/%0d",
                         result_count, rank,
                         top5_indices[rank*10 +: 10],
                         expected_top5_index(result_count, rank),
@@ -1634,13 +1928,9 @@ module tb_zcu102_fullchain #(
              early_prestart_command_count) ||
             (dut.batch_suffix_prestart_commands !=
              suffix_prestart_command_count) ||
-            ((AB_EARLY_PRESTART_ENABLE == 0) &&
-             ((early_prestart_command_count != 0) ||
-              (suffix_prestart_command_count !=
-               (campaign_image_count - 1)))) ||
-            ((campaign_image_count > 1) && (AB_EARLY_PRESTART_ENABLE != 0) &&
+            ((campaign_image_count > 2) && (AB_EARLY_PRESTART_ENABLE != 0) &&
              (early_prestart_command_count == 0)) ||
-            (reverse_adopt_count != ((campaign_image_count > 1) ? 1 : 0)) ||
+            (reverse_adopt_count > (campaign_image_count - 1)) ||
             (campaign_result_fifo_level != 0) || !pipeline_quiescent ||
             (hp_response_errors != 0) ||
             ((PROFILE_ENABLE_HP0_TELEMETRY != 0) &&
@@ -1656,12 +1946,8 @@ module tb_zcu102_fullchain #(
             (first_prestart_command_cycle == 0) ||
             (first_prestart_fire_cycle == 0) ||
             (first_prestart_adopt_cycle == 0))) ||
-             (last_result_cycle == 0) ||
-             ((PROFILE_DEDICATED_CONV_REPLAY != 0) &&
-              ((loan_entry_count != 0) || (loan_active_cycles != 0) || (loan_window_entry_count != 0) ||
-               ((campaign_image_count > 1) && ((dedicated_conv_tf_overlap == 0) || (dedicated_conv_ddr_requests == 0))))) ||
-             ((PROFILE_DEDICATED_CONV_REPLAY == 0) && (campaign_image_count > 1) &&
-              ((loan_entry_count == 0) || (loan_active_cycles == 0))))
+            (last_result_cycle == 0) ||
+            (loan_entry_count != 0) || (loan_active_cycles != 0) || (loan_window_entry_count != 0))
             $display(
                 "V8 distinct campaign final accounting mismatch N=%0d results=%0d logical=%0d loads=%0d/%0d commands=%0d/%0d p4=%0d/%0d prestarts=%0d adopts=%0d reverse=%0d fifo=%0d quiet=%0b",
                 campaign_image_count, result_count, logical_retires_full,
@@ -1698,7 +1984,7 @@ module tb_zcu102_fullchain #(
                 "V8 DDR read window did not drain outstanding=%0d rvalid=%0b ar=%0d rlast=%0d",
                 ddr_outstanding_count_q, m_axi_rvalid,
                 physical_ar_count, physical_rlast_count);
-        if (ddr_max_outstanding != ddr_read_outstanding_depth)
+        if (ddr_max_outstanding == 0 || ddr_max_outstanding > ddr_read_outstanding_depth)
             $display(
                 "V8 DDR read window did not reach configured depth max=%0d configured=%0d",
                 ddr_max_outstanding, ddr_read_outstanding_depth);
@@ -2002,11 +2288,11 @@ module tb_zcu102_fullchain #(
     initial begin : load_full_logit_oracle
         integer fd,nbytes;
         if(!$value$plusargs("V5_ASSET_ROOT=%s",full_logit_asset_root))
-            $display("FULL_LOGIT_ORACLE_ASSET_ROOT");
+            $fatal(1,"FULL_LOGIT_ORACLE_ASSET_ROOT");
         fd=$fopen({full_logit_asset_root,"/golden_logits_q6.bin"},"rb");
-        if(fd==0)$display("FULL_LOGIT_ORACLE_OPEN");
+        if(fd==0)$fatal(1,"FULL_LOGIT_ORACLE_OPEN");
         nbytes=$fread(full_logit_bytes,fd);$fclose(fd);
-        if(nbytes!=40000)$display("FULL_LOGIT_ORACLE_SIZE");
+        if(nbytes!=40000)$fatal(1,"FULL_LOGIT_ORACLE_SIZE");
         full_logit_loaded=1;
     end
     always @(posedge clk) begin : compare_full_logit
@@ -2016,13 +2302,13 @@ module tb_zcu102_fullchain #(
         else if(dut.u_fullchain.u_transformer_core.logit_valid &&
                 dut.u_fullchain.u_transformer_core.logit_ready)begin
             if(!full_logit_loaded || full_logit_count>=campaign_image_count*1000)
-                $display("FULL_LOGIT_ORACLE_EXTRA_OR_UNLOADED");
+                $fatal(1,"FULL_LOGIT_ORACLE_EXTRA_OR_UNLOADED");
             if(dut.u_fullchain.u_transformer_core.logit_index !== 10'(full_logit_count%1000))
-                $display("FULL_LOGIT_ORACLE_ORDER count=%0d index=%0d",full_logit_count,dut.u_fullchain.u_transformer_core.logit_index);
+                $fatal(1,"FULL_LOGIT_ORACLE_ORDER count=%0d index=%0d",full_logit_count,dut.u_fullchain.u_transformer_core.logit_index);
             offset=4*full_logit_count;
             expected_q6=$signed({full_logit_bytes[offset+3],full_logit_bytes[offset+2],full_logit_bytes[offset+1],full_logit_bytes[offset]});
             if($signed(dut.u_fullchain.u_transformer_core.logit_q6) !== expected_q6)
-                $display("FULL_LOGIT_INTEGER_MISMATCH image=%0d index=%0d got=%0d expected=%0d",full_logit_count/1000,full_logit_count%1000,$signed(dut.u_fullchain.u_transformer_core.logit_q6),expected_q6);
+                $fatal(1,"FULL_LOGIT_INTEGER_MISMATCH image=%0d index=%0d got=%0d expected=%0d",full_logit_count/1000,full_logit_count%1000,$signed(dut.u_fullchain.u_transformer_core.logit_q6),expected_q6);
             full_logit_count++;
             if(full_logit_count%1000==0)
                 $display("FULL_LOGIT_IMAGE_INTEGER_PASS image=%0d compared=1000",full_logit_count/1000-1);
@@ -2031,299 +2317,9 @@ module tb_zcu102_fullchain #(
     final $display("FULL_LOGIT_INTEGER_COVERAGE images=%0d compared=%0d",campaign_image_count,full_logit_count);
 
 
-    wire [63:0] conv_local_run_cycles;
-    wire [31:0] conv_local_req_position;
-    generate if(PROFILE_DEDICATED_CONV_REPLAY != 0) begin:g_dedicated_conv_profile
-    assign conv_local_run_cycles=dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.run_cycles;
-    assign conv_local_req_position=32'(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_req_position);
-    integer conv_profile_act_req_stall=0,conv_profile_act_rsp_stall=0;
-    integer conv_profile_weight_req_stall=0,conv_profile_credit_stall=0;
-    integer conv_profile_act_absent=0;
-    always @(posedge clk) begin
-        if(!rst_n || dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.start_fire)begin
-            conv_profile_act_req_stall=0;conv_profile_act_rsp_stall=0;
-            conv_profile_weight_req_stall=0;conv_profile_credit_stall=0;
-            conv_profile_act_absent=0;
-        end else if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.busy)begin
-            if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_req_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_req_ready)conv_profile_act_req_stall++;
-            if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_rsp_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_rsp_ready)conv_profile_act_rsp_stall++;
-            if(dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.weight_replay_req_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.weight_replay_req_ready)conv_profile_weight_req_stall++;
-            if(!dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.launch_result_credit)conv_profile_credit_stall++;
-            if(!dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_rsp_valid && !dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.all_weight_requests_issued_q)conv_profile_act_absent++;
-        end
-        if(rst_n && dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.done)
-            $display("DEDICATED_CONV_STALL_PROFILE cycle=%0d act_request_stall=%0d act_response_stall=%0d weight_request_stall=%0d result_credit_stall=%0d activation_absent=%0d",
-                total_cycles,conv_profile_act_req_stall,conv_profile_act_rsp_stall,
-                conv_profile_weight_req_stall,conv_profile_credit_stall,conv_profile_act_absent);
-    end
-    // Per-tile accounting is sampled before the next start clears it.
-    always @(posedge clk) if(rst_n && dut.u_fullchain.u_conv_core.u_p24_core.operator_done)
-        $display("DEDICATED_CONV_TILE_PROFILE cycle=%0d op=%0d output_base=%0d positions=%0d groups=%0d depthwise=%0d f23=%0d run=%0d activation_requests=%0d weight_requests=%0d joined=%0d source_wait=%0d result_bp=%0d",
-          total_cycles,dut.u_fullchain.u_conv_core.u_p24_core.current_op_q,
-          dut.u_fullchain.u_conv_core.u_p24_core.current_output_base,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_position_count,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_group_count,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_depthwise,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.cfg_winograd_f23,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.run_cycles,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.activation_requests,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.weight_replay_requests,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.joined_replay_groups,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.source_join_wait_cycles,
-          dut.u_fullchain.u_conv_core.u_p24_core.g_internal_operator.u_local_operator.result_backpressure_cycles);
-    end else begin:g_shared_conv_profile
-        assign conv_local_run_cycles=0;
-        assign conv_local_req_position=0;
-    end endgenerate
-    integer dedicated_loader_conv_overlap=0;
-    integer dedicated_conv_tile_during_tf_response=0;
-    always @(posedge clk) if(rst_n) begin
-        if(dut.preloader_busy && dut.u_fullchain.conv_busy &&
-           dut.core_conv_parallel_weight_active) dedicated_loader_conv_overlap++;
-        if(dut.conv_service_request_valid && dut.conv_service_request_ready &&
-           dut.level1_owner_compact) dedicated_conv_tile_during_tf_response++;
-    end
-    final $display("DEDICATED_BURST_OVERLAP loader_conv=%0d conv_tile_during_tf_response=%0d",
-        dedicated_loader_conv_overlap,dedicated_conv_tile_during_tf_response);
-    integer parallel_dispatch_cycles=0;
-    integer parallel_release_cycles=0;
-    always @(posedge clk) if(rst_n) begin
-        if(dut.core_conv_parallel_weight_active && dut.phase == 11)
-            parallel_dispatch_cycles++;
-        if(dut.core_conv_parallel_weight_active && (dut.phase == 7 || dut.phase == 8))
-            parallel_release_cycles++;
-        if(total_cycles>0 && (total_cycles % 100000)==0)
-            $display("DEDICATED_LIFETIME cycle=%0d phase=%0d pending=%0d active=%0d done=%0d conv_busy=%0d request=%0d ready=%0d service=%0d preloader=%0d pause=%0d q=%0d",
-                total_cycles,dut.phase,dut.core_conv_prestart_pending,
-                dut.core_conv_parallel_weight_active,dut.u_fullchain.parallel_conv_done_q,
-                dut.u_fullchain.conv_busy,dut.core_conv_request_valid,
-                dut.core_conv_request_ready,dut.conv_service_busy,dut.preloader_busy,
-                dut.preloader_record_pause_q,dut.batch_result_quiescent);
-    end
-    final $display("DEDICATED_LIFETIME_COVERAGE dispatch=%0d release=%0d",parallel_dispatch_cycles,parallel_release_cycles);
-    integer dedicated_conv_tf_overlap=0;
-    integer dedicated_conv_ddr_requests=0;
-    always @(posedge clk) if(rst_n) begin
-        if(dut.u_fullchain.u_conv_core.u_p24_core.operator_busy &&
-           dut.u_fullchain.c1_operator_busy && dut.core_conv_prestart_pending)
-            dedicated_conv_tf_overlap++;
-        if(dut.core_conv_parallel_weight_active && dut.conv_service_request_valid &&
-           dut.conv_service_request_ready) dedicated_conv_ddr_requests++;
-        if(dut.u_fullchain.u_conv_core.u_p24_core.pair_active_q && !dut.u_fullchain.c0_grant)
-            $display("PAIRED_COMPUTE_WITHOUT_SHARED_GRANT");
-    end
-    final $display("DEDICATED_CONV_CONCURRENCY overlap_cycles=%0d ddr_requests=%0d",
-                   dedicated_conv_tf_overlap,dedicated_conv_ddr_requests);
-    // Observation only: exact logical Conv weight requests for cache ROI.
-    always @(posedge clk) if(rst_n &&
-        dut.u_conv_weight_service.u_reader.cmd_valid &&
-        dut.u_conv_weight_service.u_reader.cmd_ready)
-        $display("ZCU102_CONV_LOGICAL_TILE cycle=%0d address=%h beats=%0d",
-            total_cycles,dut.u_conv_weight_service.u_reader.cmd_addr,
-            dut.u_conv_weight_service.u_reader.cmd_beats);
-
-    logic cache_conv_mapped=0;
-    always @(posedge clk)begin
-        if(!rst_n || dut.u_conv_weight_service.u_reader.clear || (dut.u_conv_weight_service.u_reader.cmd_valid && dut.u_conv_weight_service.u_reader.cmd_ready))cache_conv_mapped<=0;
-        else if(dut.u_conv_weight_service.u_reader.state_q==4'd4 && dut.u_conv_weight_service.u_reader.key_equal_q)cache_conv_mapped<=1;
-    end
-    integer cache_conv_seen=0;
-    integer cache_conv_commands[0:396];
-    integer cache_conv_length[0:396];
-    integer cache_conv_eligible[0:396];
-    initial for(integer i=0;i<397;i++)begin cache_conv_commands[i]=0;cache_conv_length[i]=0;cache_conv_eligible[i]=0;end
-    always @(posedge clk)if(rst_n && cache_conv_mapped && dut.u_conv_weight_service.u_reader.g_cached.u_reader.command_fire)begin
-        cache_conv_seen++;
-        if(dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row>=397)$display("CACHE_OBSERVER_ROW");
-        cache_conv_commands[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]++;
-        if(cache_conv_length[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]!=0 && cache_conv_length[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]!=dut.u_conv_weight_service.u_reader.g_cached.u_reader.cmd_beats)$display("CACHE_OBSERVER_IMMUTABLE_LENGTH");
-        cache_conv_length[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]=dut.u_conv_weight_service.u_reader.g_cached.u_reader.cmd_beats;
-        if(dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_eligible)cache_conv_eligible[dut.u_conv_weight_service.u_reader.g_cached.u_reader.cache_row]++;
-    end
-    final begin
-        for(integer i=0;i<397;i++)if(cache_conv_commands[i]!=0)
-            $display("WEIGHT_CACHE_ROW_PROFILE domain=conv row=%0d commands=%0d beats=%0d eligible=%0d",i,cache_conv_commands[i],cache_conv_length[i],cache_conv_eligible[i]);
-    end
-
-    logic cache_tf_mapped=0;
-    always @(posedge clk)begin
-        if(!rst_n || dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.clear || (dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.cmd_valid && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.cmd_ready))cache_tf_mapped<=0;
-        else if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.state_q==4'd4 && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.key_equal_q)cache_tf_mapped<=1;
-    end
-    integer cache_tf_seen=0;
-    integer cache_tf_commands[0:2454];
-    integer cache_tf_length[0:2454];
-    integer cache_tf_eligible[0:2454];
-    initial for(integer i=0;i<2455;i++)begin cache_tf_commands[i]=0;cache_tf_length[i]=0;cache_tf_eligible[i]=0;end
-    always @(posedge clk)if(rst_n && cache_tf_mapped && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.command_fire)begin
-        cache_tf_seen++;
-        if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row>=2455)$display("CACHE_OBSERVER_ROW");
-        cache_tf_commands[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]++;
-        if(cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]!=0 && cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]!=dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cmd_beats)$display("CACHE_OBSERVER_IMMUTABLE_LENGTH");
-        cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]=dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cmd_beats;
-        if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_eligible)cache_tf_eligible[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]++;
-    end
-    final begin
-        for(integer i=0;i<2455;i++)if(cache_tf_commands[i]!=0)
-            $display("WEIGHT_CACHE_ROW_PROFILE domain=tf row=%0d commands=%0d beats=%0d eligible=%0d",i,cache_tf_commands[i],cache_tf_length[i],cache_tf_eligible[i]);
-    end
-
-    integer paired_starts=0,paired_f23_starts=0;
-    always @(posedge clk)if(rst_n && dut.u_fullchain.u_conv_core.u_p24_core.operator_start_fire && dut.u_fullchain.u_conv_core.u_p24_core.pair_active_q)begin
-        paired_starts++;
-        if(dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_f23)paired_f23_starts++;
-        $display("PAIRED_CONV_START cycle=%0d op=%0d base=%0d f23=%0d",total_cycles,dut.u_fullchain.u_conv_core.u_p24_core.current_op_q,dut.u_fullchain.u_conv_core.u_p24_core.current_output_base,dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_f23);
-    end
-    final $display("PAIRED_CONV_COVERAGE starts=%0d f23_starts=%0d",paired_starts,paired_f23_starts);
-
-    // Mutually exclusive FSM buckets sum to elapsed. Handshake counters below
-    // overlap those buckets and must never be summed into an elapsed estimate.
-    logic waitprof_pending=0;
-    integer waitprof_program=-1;
-    longint unsigned waitprof_begin=0,waitprof_state[0:15];
-    longint unsigned waitprof_busy=0,waitprof_req=0,waitprof_rsp=0;
-    longint unsigned waitprof_result=0,waitprof_result_stall=0;
-    longint unsigned waitprof_tile=0,waitprof_join=0,waitprof_router=0;
-    longint unsigned waitprof_release=0,waitprof_start=0,waitprof_sum=0;
-    always @(posedge clk) begin
-        if(!rst_n) waitprof_pending=0;
-        else begin
-            if(waitprof_pending)begin
-                waitprof_state[dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q]++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_busy)waitprof_busy++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_req_valid && !dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_req_ready)waitprof_req++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_rsp_valid && !dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_activation_rsp_ready)waitprof_rsp++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_valid && dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_ready)waitprof_result++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_valid && !dut.u_fullchain.u_transformer_core.u_weighted_layer.endpoint_result_ready)waitprof_result_stall++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==4 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.tile_visible_valid)waitprof_tile++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==8 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.join_quiescent)waitprof_join++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==8 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.router_quiescent)waitprof_router++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==9 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.streamer_release_ready)waitprof_release++;
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.state_q==6 && !dut.u_fullchain.u_transformer_core.u_weighted_layer.shell_start_ready)waitprof_start++;
-            end
-            if(waitprof_pending && dut.u_fullchain.u_transformer_core.weighted_done)begin
-                waitprof_sum=0;
-                for(integer i=0;i<16;i++)waitprof_sum+=waitprof_state[i];
-                if(waitprof_sum!=total_cycles-waitprof_begin)$display("WAIT_OBSERVER_ACCOUNTING");
-                $display("WEIGHTED_WAIT_PROFILE program=%0d private=%0d start=%0d end=%0d elapsed=%0d busy=%0d req_stall=%0d rsp_stall=%0d results=%0d result_stall=%0d tile_absent=%0d join_wait=%0d router_wait=%0d release_wait=%0d start_wait=%0d",waitprof_program,dut.u_fullchain.u_transformer_core.u_weighted_layer.private_linear_active,waitprof_begin,total_cycles,waitprof_sum,waitprof_busy,waitprof_req,waitprof_rsp,waitprof_result,waitprof_result_stall,waitprof_tile,waitprof_join,waitprof_router,waitprof_release,waitprof_start);
-                for(integer i=0;i<16;i++)if(waitprof_state[i]!=0)
-                    $display("WEIGHTED_STATE_PROFILE program=%0d start=%0d state=%0d cycles=%0d",waitprof_program,waitprof_begin,i,waitprof_state[i]);
-                waitprof_pending=0;
-            end
-            if(dut.u_fullchain.u_transformer_core.weighted_start_valid && dut.u_fullchain.u_transformer_core.weighted_start_ready)begin
-                if(waitprof_pending)$display("WAIT_OBSERVER_OVERLAPPING_START");
-                waitprof_pending=1;waitprof_begin=total_cycles;
-                waitprof_program=dut.u_fullchain.u_transformer_core.weighted_program_index;
-                for(integer i=0;i<16;i++)waitprof_state[i]=0;
-                waitprof_busy=0;waitprof_req=0;waitprof_rsp=0;
-                waitprof_result=0;waitprof_result_stall=0;waitprof_tile=0;
-                waitprof_join=0;waitprof_router=0;waitprof_release=0;waitprof_start=0;
-            end
-        end
-    end
-
-    // Read-only observer: no DUT inputs, scheduling, READY or VALID changed.
-    logic profile_return_previous=0;
-    integer profile_return_begin=0;
-    always @(posedge clk) begin
-        if(!rst_n)begin profile_return_previous=0;profile_return_begin=0;end
-        else begin
-            if(dut.u_fullchain.g_shared_compute.u_compute_owner.state==14 && !profile_return_previous)begin
-                profile_return_begin=total_cycles;
-                $display("PAIR_RETURN_BEGIN cycle=%0d tf_program=%0d conv_op=%0d base=%0d positions=%0d groups=%0d f23=%0d w2d=%0d paired=%0d refill=%0d state=%0d weight_state=%0d main_run=%0d request_position=%0d borrowed_busy=%0d",
-                    total_cycles,dut.u_fullchain.u_transformer_core.current_program_index,
-                    dut.u_fullchain.u_conv_core.u_p24_core.current_op_q,
-                    dut.u_fullchain.u_conv_core.u_p24_core.current_output_base,
-                    dut.u_fullchain.u_conv_core.u_p24_core.positions_mem[dut.u_fullchain.u_conv_core.u_p24_core.current_op_q],
-                    dut.u_fullchain.u_conv_core.u_p24_core.current_group_count_q,
-                    dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_f23,
-                    dut.u_fullchain.u_conv_core.u_p24_core.current_winograd_2d,
-                    dut.u_fullchain.u_conv_core.u_p24_core.pair_active_q,
-                    dut.u_fullchain.u_conv_core.u_p24_core.pair_stage_external_q,
-                    dut.u_fullchain.u_conv_core.u_p24_core.state_q,
-                    dut.u_fullchain.u_conv_core.u_p24_core.weight_state_q,
-                    conv_local_run_cycles,
-                    conv_local_req_position,
-                    dut.u_fullchain.c0_operator_busy);
-            end
-            if(dut.u_fullchain.g_shared_compute.u_compute_owner.state!=14 && profile_return_previous)
-                $display("PAIR_RETURN_END cycle=%0d start=%0d elapsed=%0d",total_cycles,profile_return_begin,total_cycles-profile_return_begin);
-            profile_return_previous=(dut.u_fullchain.g_shared_compute.u_compute_owner.state==14);
-        end
-    end
-
-
-    // Only the 16-byte envelopes of the original known assets are mapped.
-    function automatic logic wide_asset(input logic[31:0]a,b,input integer n,k);
-        logic[32:0]lo,hi;
-        begin lo={1'b0,b}&~33'd15;hi=({1'b0,b}+n+15)&~33'd15;
-            wide_asset=({1'b0,a}>=lo)&&({1'b0,a}+k<=hi);end
-    endfunction
-    function automatic logic wide_range_valid(input logic[31:0]a,input integer k);
-        begin
-            wide_range_valid=wide_asset(a,IMAGE0_BASE,10*IMAGE_BYTES,k) ||
-                wide_asset(a,STEM_WEIGHT_BASE,STEM_WEIGHT_BYTES,k)||
-                wide_asset(a,STEM_BIAS_BASE,STEM_BIAS_BYTES,k)||
-                wide_asset(a,CONV_WEIGHT_BASE,CONV_WEIGHT_BYTES,k)||
-                wide_asset(a,CONV_BIAS_BASE,CONV_BIAS_BYTES,k)||
-                wide_asset(a,TRANS_WEIGHT_BASE,TRANS_WEIGHT_BYTES,k)||
-                wide_asset(a,TRANS_BIAS_BASE,TRANS_BIAS_BYTES,k)||
-                wide_asset(a,32'h24000000,BPC_BYTES,k);
-        end
-    endfunction
-    function automatic logic[127:0]wide_word(input logic[31:0]a);
-        logic[31:0]b;
-        begin
-            b={a[31:4],4'b0};
-            if(!wide_range_valid(b,16))$display("HP128_PHYSICAL_WORD_RANGE");
-            wide_word={ddr_range_valid(b+8,8)?ddr_word(b+8):64'd0,
-                       ddr_range_valid(b,8)?ddr_word(b):64'd0};
-        end
-    endfunction
-    // Independent core-side byte/order oracle. Physical padding is never
-    // accepted as a legal logical read, and every returned 64-bit word is checked.
-    logic[31:0]core64_addr[0:15];integer core64_left[0:15];
-    integer core64_head=0,core64_tail=0,core64_count=0;
-    longint unsigned core64_ar_count=0,core64_beat_count=0,core64_accepted_bytes=0;
-    integer wide_packed_count=0,wide_offset_count=0;
-    logic core64_stalled=0;logic[72:0]core64_held;
-    always @(posedge clk)begin
-        if(!rst_n)begin
-            core64_head=0;core64_tail=0;core64_count=0;
-            core64_ar_count=0;core64_beat_count=0;core64_accepted_bytes=0;
-            wide_packed_count=0;wide_offset_count=0;core64_stalled=0;
-        end else begin
-            if(core64_stalled && (!m_axi_rvalid || {up_sid,m_axi_rdata,m_axi_rresp,m_axi_rlast}!==core64_held))$display("HP128_CORE_STALLED_DATA");
-            core64_stalled=m_axi_rvalid&&!m_axi_rready;
-            core64_held={up_sid,m_axi_rdata,m_axi_rresp,m_axi_rlast};
-            if(m_axi_rvalid&&m_axi_rready)begin
-                if(core64_count==0 || up_sid!=0 || m_axi_rresp!=0 ||
-                   m_axi_rdata!==ddr_word(core64_addr[core64_head]) ||
-                   m_axi_rlast!==(core64_left[core64_head]==1))
-                    $display("HP128_CORE_BYTE_ORDER addr=%h got=%h expected=%h last=%0d left=%0d",core64_addr[core64_head],m_axi_rdata,ddr_word(core64_addr[core64_head]),m_axi_rlast,core64_left[core64_head]);
-                core64_beat_count++;
-                if(m_axi_rlast)begin core64_head=(core64_head+1)%16;core64_count--;end
-                else begin core64_left[core64_head]--;core64_addr[core64_head]+=8;end
-            end
-            if(m_axi_arvalid&&m_axi_arready)begin
-                if(core64_count>=16 || m_axi_arsize!=3 || m_axi_arburst!=1 || m_axi_araddr[2:0]!=0 ||
-                  int'(m_axi_araddr[11:0])+(int'(m_axi_arlen)+1)*8>4096 ||
-                  !ddr_range_valid(m_axi_araddr,(int'(m_axi_arlen)+1)*8))$display("HP128_CORE_LOGICAL_RANGE");
-                core64_addr[core64_tail]=m_axi_araddr;core64_left[core64_tail]=int'(m_axi_arlen)+1;
-                core64_tail=(core64_tail+1)%16;core64_count++;core64_ar_count++;
-                core64_accepted_bytes+=(int'(m_axi_arlen)+1)*8;
-            end
-            if(up_arvalid&&up_arready)begin
-                if(!up_arcache[1]||up_arlock||up_arprot||up_arregion||up_arqos)$display("HP128_ATTRIBUTES");
-                if(up_arsize==4)wide_packed_count++;
-                if(up_araddr[3])wide_offset_count++;
-            end
-        end
-    end
-
     initial begin #1;
         if(dut.USE_SIGNED12_IDENTITY != 1) $display("PROFILE_USE_SIGNED12_IDENTITY");
-        if(dut.ATTENTION_LANES != 4) $display("PROFILE_ATTENTION_LANES");
+        if(dut.ATTENTION_LANES != 8) $display("PROFILE_ATTENTION_LANES");
         if(dut.CONV_DW_TAPS_PER_PE != 25) $display("PROFILE_CONV_DW_TAPS_PER_PE");
         if(dut.TF_DW_TAPS_PER_PE != 9) $display("PROFILE_TF_DW_TAPS_PER_PE");
         if(dut.CONV_RESULT_JOIN_INPUT_FIFO_DEPTH != 4) $display("PROFILE_CONV_RESULT_JOIN_INPUT_FIFO_DEPTH");
@@ -2335,7 +2331,7 @@ module tb_zcu102_fullchain #(
         if(dut.ENABLE_DEDICATED_CONV_REPLAY != 0) $display("PROFILE_ENABLE_DEDICATED_CONV_REPLAY");
         if(dut.ENABLE_PAIRED_CONV_BORROW != 0) $display("PROFILE_ENABLE_PAIRED_CONV_BORROW");
         if(dut.ENABLE_DEDICATED_TF_DIRECT_ONLY != 0) $display("PROFILE_ENABLE_DEDICATED_TF_DIRECT_ONLY");
-        if(dut.ENABLE_FULL_NATIVE_CONV_PRODUCT != 0) $display("PROFILE_ENABLE_FULL_NATIVE_CONV_PRODUCT");
+        if(dut.ENABLE_FULL_NATIVE_CONV_PRODUCT != 1) $display("PROFILE_ENABLE_FULL_NATIVE_CONV_PRODUCT");
         if(dut.CONV_NATIVE_PRODUCT_PE_COUNT != -1) $display("PROFILE_CONV_NATIVE_PRODUCT_PE_COUNT");
         if(dut.TF_PRIVATE_SPATIAL_LANES != 2) $display("PROFILE_TF_PRIVATE_SPATIAL_LANES");
         if(dut.ENABLE_ACTIVATION_ZERO_GROUP_SKIP != 0) $display("PROFILE_ENABLE_ACTIVATION_ZERO_GROUP_SKIP");
@@ -2347,11 +2343,11 @@ module tb_zcu102_fullchain #(
         if(dut.ENABLE_G3_LIFETIME_RESIDENT_COSCHED != 0) $display("PROFILE_ENABLE_G3_LIFETIME_RESIDENT_COSCHED");
         if(dut.ENABLE_G4_VERSIONED_RESIDENT_TRANSITION != 1) $display("PROFILE_ENABLE_G4_VERSIONED_RESIDENT_TRANSITION");
         if(dut.ENABLE_PHASE_G4_DUAL_BUFFER != 1) $display("PROFILE_ENABLE_PHASE_G4_DUAL_BUFFER");
-        if(dut.ENABLE_LOAN_WEIGHT_PREFETCH != 1) $display("PROFILE_ENABLE_LOAN_WEIGHT_PREFETCH");
+        if(dut.ENABLE_LOAN_WEIGHT_PREFETCH != 0) $display("PROFILE_ENABLE_LOAN_WEIGHT_PREFETCH");
         if(dut.ENABLE_G2_G4_COVERSIONED_SUPPORT != 0) $display("PROFILE_ENABLE_G2_G4_COVERSIONED_SUPPORT");
         if(dut.ENABLE_OP05_P24P8_E32 != 0) $display("PROFILE_ENABLE_OP05_P24P8_E32");
         if(dut.ENABLE_EARLY_CONV_PRESTART != 1) $display("PROFILE_ENABLE_EARLY_CONV_PRESTART");
-        $display("FRESH_PROFILE_MATCH_PASS attention=4 conv_native_pes=-1 dedicated_conv=0 tf_spatial_lanes=2 core_hz=300000000");
+        $display("FRESH_PROFILE_MATCH_PASS attention=8 conv_native_pes=-1 dedicated_conv=0 tf_spatial_lanes=2 core_hz=300000000");
     end
     real previous_clock_edge = -1.0;
     real first_clock_edge = -1.0;

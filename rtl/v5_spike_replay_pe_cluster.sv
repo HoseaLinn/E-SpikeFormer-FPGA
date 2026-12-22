@@ -65,6 +65,8 @@ module v5_spike_replay_pe_cluster #(
     input  logic [LANES*3-1:0] in_spike,
     input  logic in_depthwise,
     input  tri0  in_dual_position,
+    input  tri0  in_tile_pair,
+    input  tri0 [LANES*6-1:0] in_prior_factor,
     input  logic [PE_COUNT*DW_TAPS_PER_PE*3-1:0] in_dw_spike,
     input  logic in_winograd_f23,
     input  logic [LANES*6-1:0] in_winograd_spike,
@@ -121,13 +123,32 @@ module v5_spike_replay_pe_cluster #(
     logic [TREE_LEVELS:0] dual_pipe [0:PE_COUNT-1];
     (* keep = "true", max_fanout = 16 *)
     logic signed [3:0] odd_factor_bcast_q [0:BCAST_GROUPS-1][0:LANES-1];
+    // The high operand is identical across each six-PE broadcast group.
+    // Register the mode select before the DSP A input. No per-DSP LUT mux.
+    (* max_fanout=6 *) logic signed [5:0] packed_high_q [0:BCAST_GROUPS-1][0:LANES-1];
     logic signed [12:0] odd_leaf_raw [0:PE_COUNT-1][0:TREE_NODES-1];
     logic odd_leaf_borrow [0:PE_COUNT-1][0:TREE_NODES-1];
-    logic signed [17:0] odd_root_q [0:PE_COUNT-1];
+    logic [TREE_LEVELS:0] pair_pipe [0:PE_COUNT-1];
+    logic issue_pair_q [0:PE_COUNT-1];
+    logic signed [TREE_W-1:0] prior_half_q [0:PE_COUNT-1];
+    logic signed [TREE_W-1:0] odd_root_q [0:PE_COUNT-1];
     // R9-1a DSP pair cascade nets (only used when ENABLE_R9_DSP_PAIR != 0).
     wire [47:0] r9_pcout [0:PE_COUNT-1][0:LANES-1];
-    wire signed [2:0] r9_cor_q [0:PE_COUNT-1][0:LANES-1];
-    wire [47:0] r9_pair_p [0:PE_COUNT-1][0:(LANES/2)-1];
+    // Four terms per partial sum. The last group uses a pipelined
+    // fabric product at C, keeping the 24-channel interface at II=1.
+    wire [47:0] quad_p [0:PE_COUNT-1][0:(LANES/4)-1];
+    wire [47:0] lane_c [0:PE_COUNT-1];
+    localparam bit QUAD=ENABLE_R9_DSP_PAIR && ENABLE_WINOGRAD_F23;
+    localparam integer META_BITS=POS_W+INTERNAL_ACC_W+11;
+    logic [META_BITS-1:0] quad_meta[0:PE_COUNT-1][0:2];
+    logic [3:0] quad_v[0:PE_COUNT-1];
+    always_ff @(posedge clk)for(integer n=0;n<PE_COUNT;n++)begin
+        quad_v[n]<=(!rst_n||clear) ? '0 : {quad_v[n][2:0],issue_valid_q[n]};
+        quad_meta[n][0]<={issue_pos_q[n],issue_bias_q[n],issue_split_q[n],issue_first_q[n],
+            issue_last_q[n],issue_win_q[n],issue_dual_q[n],issue_2d_q[n],issue_component_q[n]};
+        quad_meta[n][1]<=quad_meta[n][0];quad_meta[n][2]<=quad_meta[n][1];
+    end
+    logic [2:0] quad_pair[0:PE_COUNT-1];
     logic [4:0] issue_layer_q;
     logic [1:0] issue_extension_kind_q;
     logic [8:0] issue_output_base_q;
@@ -161,7 +182,10 @@ module v5_spike_replay_pe_cluster #(
     logic win_subtract1 [0:PE_COUNT-1];
     logic signed [WIN_ACC_W-1:0] win_acc2 [0:PE_COUNT-1],win_acc3 [0:PE_COUNT-1];
     logic signed [WIN_ACC_W-1:0] win_sum2 [0:PE_COUNT-1],win_sum3 [0:PE_COUNT-1];
-    logic [1:0] second_pending_q [0:PE_COUNT-1];
+    logic signed [WIN_ACC_W-1:0] prior_acc [0:PE_COUNT-1][0:3];
+    logic signed [WIN_ACC_W-1:0] prior_sum [0:PE_COUNT-1][0:3];
+    logic signed [BW_ACC-1:0] tail_q [0:PE_COUNT-1][0:3];
+    logic [2:0] second_pending_q [0:PE_COUNT-1];
     logic signed [BW_ACC-1:0] third_acc_q [0:PE_COUNT-1],fourth_acc_q [0:PE_COUNT-1];
     function automatic logic signed [WIN_ACC_W-1:0] inverse2d_add(
         input logic signed [WIN_ACC_W-1:0] acc,bias,
@@ -363,6 +387,17 @@ module v5_spike_replay_pe_cluster #(
     logic [DW_TAPS_PER_PE*6-1:0] dw_factor_control_q [0:PE_COUNT-1];
     wire [LANES*6-1:0] factor_control_d [0:BCAST_GROUPS-1];
     wire [DW_TAPS_PER_PE*6-1:0] dw_factor_control_d [0:PE_COUNT-1];
+    // The packed DSP accepts the actual signed factor. Keep the sparse
+    // transform domain including holes at +11/+13 and zero out-of-range
+    // codes just as the original decode/encode pair did.
+    function automatic logic signed [6:0] direct_factor(input logic signed [5:0] x, input logic two_d);
+        logic legal_1d, legal_2d;
+        begin
+            legal_1d = x >= -6'sd4 && x <= 6'sd8;
+            legal_2d = x >= -6'sd8 && x <= 6'sd16 && x != 6'sd11 && x != 6'sd13;
+            direct_factor = (two_d ? legal_2d : legal_1d) ? {x[5],x} : 7'd0;
+        end
+    endfunction
     function automatic logic signed [6:0] native_factor(input logic [5:0] code);
         // Exact six-input truth table; keep decode arithmetic off DSP inputs.
         case (code)
@@ -528,15 +563,24 @@ module v5_spike_replay_pe_cluster #(
                         $signed(in_winograd_spike[l*6+:6]) :
                         ((code <= 4) ? $signed({3'b0,code}) : 6'sd0);
                     assign factor_control_d[b][l*6+:6] =
-                            ((!in_depthwise || in_winograd_f23) && ((ENABLE_SHARED_LANE_MASK==0) || in_lane_valid[(b*BROADCAST_GROUP_SIZE)*LANES+l])) ?
+                            ((!in_depthwise || in_winograd_f23) && ((ENABLE_SHARED_LANE_MASK==0) || in_dual_position || in_lane_valid[(b*BROADCAST_GROUP_SIZE)*LANES+l])) ?
                                 ((in_winograd_f23 && in_winograd_2d) ?
                                  decode_factor_2d(factor) : decode_factor(factor)) : 6'b0;
                     always_ff @(posedge clk)
                         factor_control_q[b][l*6+:6] <= factor_control_d[b][l*6+:6];
                     if (ENABLE_DUAL_POSITION != 0) begin : g_odd_bcast
-                        wire       odd_lane_en_c = (ENABLE_SHARED_LANE_MASK == 0) || in_lane_valid[(b*BROADCAST_GROUP_SIZE)*LANES+l];
+                        wire       odd_lane_en_c = (ENABLE_SHARED_LANE_MASK == 0) || in_dual_position || in_lane_valid[(b*BROADCAST_GROUP_SIZE)*LANES+l];
                         wire [2:0] odd_raw_c     = in_winograd_spike[l*3+:3];
                         wire [2:0] odd_s_c       = (odd_lane_en_c && (odd_raw_c <= 3'd4)) ? odd_raw_c : 3'd0;
+                        wire signed [5:0] packed_prev = $signed(in_prior_factor[l*6+:6]);
+                        wire signed [5:0] signed_adjust = packed_prev -
+                            $signed({5'b0,in_winograd_spike[l*6+5]});
+                        always_ff @(posedge clk) begin
+                            if (|in_issue_ce)
+                                packed_high_q[b][l] <= in_tile_pair ?
+                                    (odd_lane_en_c ? signed_adjust : 6'sd0) :
+                                    (in_dual_position ? $signed({3'b0,odd_s_c}) : 6'sd0);
+                        end
                         always_ff @(posedge clk) begin
                             if (in_dual_position && (|in_issue_ce))
                                 odd_factor_bcast_q[b][l] <= {1'b0, odd_s_c};
@@ -694,19 +738,61 @@ module v5_spike_replay_pe_cluster #(
                     assign odd_leaf_raw[p][l] = '0;
                     assign odd_leaf_borrow[p][l] = 1'b0;
                 end else if (ENABLE_WINOGRAD_F23 == 0) begin : g_legacy
-                    logic signed [12:0] legacy_odd_q;
-                    wire signed [BW_W-1:0] w_leg = issue_weight_q[p][l*BW_W+:BW_W];
-                    wire [2:0] odd_leg = win_spike_bcast_q[p/BROADCAST_GROUP_SIZE][l*3+:3];
-                    wire [2:0] odd_leg_s = (odd_leg <= 3'd4) ? odd_leg : 3'd0;
-                    always_ff @(posedge clk) begin
-                        if (issue_valid_q[p]) begin
-                            sum_pipe[p][0][l] <= legacy_lane_product[p][l];
-                            if ((ENABLE_DUAL_POSITION != 0) && issue_dual_q[p])
-                                legacy_odd_q <= 13'($signed(w_leg) * $signed({1'b0, odd_leg_s}));
+                    if (p < DSP_PRODUCT_PE_COUNT) begin : g_legacy_dsp_leaf
+                        localparam integer LEG_LEAF_W = tree_node_width(p, 0, l);
+                        wire [2:0] leg_dw_code;
+                        if (l < DW_TAPS_PER_PE) begin : g_ldw
+                            assign leg_dw_code = in_dw_spike[(p*DW_TAPS_PER_PE+l)*3+:3];
+                        end else begin : g_nldw
+                            assign leg_dw_code = 3'd0;
                         end
+                        wire [2:0] leg_code = in_depthwise ? leg_dw_code : in_spike[l*3+:3];
+                        wire signed [6:0] leg_factor_next =
+                            (in_lane_valid[p*LANES+l] && (leg_code <= 3'd4)) ?
+                            $signed({4'd0, leg_code}) : 7'sd0;
+                        wire [2:0] leg_odd_raw = in_winograd_spike[l*3+:3];
+                        wire dual_mode_leg_c = (ENABLE_DUAL_POSITION != 0) && (p < DUAL_PE_COUNT) && in_dual_position;
+                        wire signed [3:0] leg_odd_next =
+                            (dual_mode_leg_c && (leg_odd_raw <= 3'd4)) ?
+                            $signed({1'b0, leg_odd_raw}) : 4'sd0;
+                        (* max_fanout = 4 *) logic signed [6:0] leg_factor_q;
+                        logic signed [3:0] leg_odd_q;
+                        logic signed [BW_W-1:0] leg_weight_q;
+                        always_ff @(posedge clk) begin
+                            if (in_issue_ce[p] && in_pe_mask[p]) begin
+                                leg_factor_q <= leg_factor_next;
+                                leg_odd_q <= leg_odd_next;
+                                leg_weight_q <= (dual_mode_leg_c || in_lane_valid[p*LANES+l]) ?
+                                    in_weight[(p*LANES+l)*BW_W+:BW_W] : BW_W'(0);
+                            end
+                        end
+                        wire signed [LEG_LEAF_W-1:0] leg_prod_q;
+                        v8_zcu102_registered_predecoded_product_dsp #(
+                            .IN_W(BW_W), .OUT_W(LEG_LEAF_W),
+                            .ENABLE_DUAL_ODD((ENABLE_DUAL_POSITION != 0) && (p < DUAL_PE_COUNT))
+                        ) u_product (
+                            .clk(clk), .ce(issue_valid_q[p]),
+                            .weight(leg_weight_q), .factor(leg_factor_q),
+                            .odd_factor(leg_odd_q),
+                            .correction(3'sd0), .value(leg_prod_q),
+                            .odd_raw(odd_leaf_raw[p][l]), .odd_borrow(odd_leaf_borrow[p][l])
+                        );
+                        assign sum_pipe[p][0][l] = TREE_W'(leg_prod_q);
+                    end else begin : g_legacy_shiftadd
+                        logic signed [12:0] legacy_odd_q;
+                        wire signed [BW_W-1:0] w_leg = issue_weight_q[p][l*BW_W+:BW_W];
+                        wire [2:0] odd_leg = win_spike_bcast_q[p/BROADCAST_GROUP_SIZE][l*3+:3];
+                        wire [2:0] odd_leg_s = (odd_leg <= 3'd4) ? odd_leg : 3'd0;
+                        always_ff @(posedge clk) begin
+                            if (issue_valid_q[p]) begin
+                                sum_pipe[p][0][l] <= legacy_lane_product[p][l];
+                                if ((ENABLE_DUAL_POSITION != 0) && issue_dual_q[p])
+                                    legacy_odd_q <= 13'($signed(w_leg) * $signed({1'b0, odd_leg_s}));
+                            end
+                        end
+                        assign odd_leaf_raw[p][l] = (ENABLE_DUAL_POSITION != 0) ? legacy_odd_q : '0;
+                        assign odd_leaf_borrow[p][l] = 1'b0;
                     end
-                    assign odd_leaf_raw[p][l] = (ENABLE_DUAL_POSITION != 0) ? legacy_odd_q : '0;
-                    assign odd_leaf_borrow[p][l] = 1'b0;
                 end else begin : g_product
                     wire signed [BW_W-1:0] w = issue_weight_q[p][l*BW_W+:BW_W];
                     wire signed [5:0] x = win_spike_bcast_q[p/BROADCAST_GROUP_SIZE][l*6+:6];
@@ -1871,7 +1957,7 @@ module v5_spike_replay_pe_cluster #(
                     // for any w, so keep the previous weight operand (no toggling).
                     // Inputs are cluster-local registers and stable mode flags.
                     wire r8_zero_hold_c = (ENABLE_R8_ZERO_HOLD != 0) && (p < DSP_PRODUCT_PE_COUNT) && !in_depthwise &&
-                        (((ENABLE_WINOGRAD_F23 != 0) && in_winograd_f23) ? in_lane_zero_win[l] :
+                        (((ENABLE_WINOGRAD_F23 != 0) && in_winograd_f23) ? (in_lane_zero_win[l] && (!in_tile_pair || in_prior_factor[l*6+:6]==0)) :
                          (((ENABLE_DUAL_POSITION != 0) && (p < DUAL_PE_COUNT) && in_dual_position) ?
                           (in_lane_zero_spike[l] && in_lane_zero_odd[l]) : in_lane_zero_spike[l]));
                     logic signed [BW_W+1:0] exact_weight;
@@ -1890,18 +1976,37 @@ module v5_spike_replay_pe_cluster #(
                         wire [5:0] code_next=private_next |
                             factor_control_d[p/BROADCAST_GROUP_SIZE][l*6+:6];
                         (* max_fanout = 4 *) logic signed [6:0] factor_q;
-                        (* max_fanout = 4 *) logic signed [2:0] correction_q;
+                        // Select the sign-extended value after the transform
+                        // lookup so the high-fanout mode bits only feed muxes.
+                        wire [2:0] raw_s = in_spike[l*3+:3];
+                        wire shared_en = (ENABLE_SHARED_LANE_MASK==0) ||
+                            in_dual_position || in_lane_valid[(p/BROADCAST_GROUP_SIZE)*BROADCAST_GROUP_SIZE*LANES+l];
+                        wire signed [6:0] win_value = direct_factor($signed(in_winograd_spike[l*6+:6]),in_winograd_2d);
+                        wire [2:0] dw_value;
+                        if(l < DW_TAPS_PER_PE)begin:g_dw_direct
+                            wire [2:0] count = in_dw_spike[(p*DW_TAPS_PER_PE+l)*3+:3];
+                            assign dw_value = ((ENABLE_SHARED_LANE_MASK==0 || in_lane_valid[p*LANES+l]) &&
+                                !(ENABLE_DUAL_POSITION && in_dual_position) && count<=4) ? count : 3'd0;
+                        end else assign dw_value = 3'd0;
+                        wire [6:0] selected_factor = in_winograd_f23 ? (shared_en ? win_value : 7'd0) :
+                            {4'd0,(in_depthwise ? dw_value : ((shared_en && raw_s<=4) ? raw_s : 3'd0))};
+`ifdef V5_SIM_ASSERTS
+                        always @(posedge clk) if(in_issue_ce[p] && in_pe_mask[p] &&
+                            selected_factor !== native_factor(code_next)) $fatal(1,"DIRECT_FACTOR_MISMATCH");
+`endif
+                        // Native multiplication needs no shift/add correction.
+                        // native_correction(c) = -(c[4] + !c[5]) exactly cancels
+                        // the legacy tree correction, also for DW codes 0..4.
                         always_ff @(posedge clk) begin
-                            if (in_issue_ce[p] && in_pe_mask[p]) begin
-                                factor_q     <= native_factor(code_next);
-                                correction_q <= native_correction(code_next);
-                            end
+                            if (in_issue_ce[p] && in_pe_mask[p])
+                                factor_q <= selected_factor;
                         end
-                        assign r9_cor_q[p][l] = correction_q;
-                        wire signed [3:0] r9_odd_f = ((ENABLE_DUAL_POSITION != 0) && (p < DUAL_PE_COUNT)) ?
-                            odd_factor_bcast_q[p/BROADCAST_GROUP_SIZE][l] : 4'sd0;
-                        // A = odd<<20 + sext(even): 6+4+13+7 = 30 bits.
-                        wire [29:0] r9_a = {{6{r9_odd_f[3]}}, r9_odd_f, {13{factor_q[6]}}, factor_q};
+                        // Sign adjustment makes the signed 27-bit input
+                        // exactly previous*2^20 + current, including current<0.
+                        wire signed [5:0] high_factor =
+                            ((ENABLE_DUAL_POSITION!=0) && (p<DUAL_PE_COUNT)) ?
+                            packed_high_q[p/BROADCAST_GROUP_SIZE][l] : 6'sd0;
+                        wire [29:0] r9_a = {{4{high_factor[5]}}, high_factor, {13{factor_q[6]}}, factor_q};
                         wire [17:0] r9_b = {{(18-BW_W-2){upper_weight_next[1]}}, upper_weight_next, weight_next};
                         wire r9_ceb = in_issue_ce[p] && in_pe_mask[p] && !r8_zero_hold_c;
 `ifdef V5_SIM_ASSERTS
@@ -1911,46 +2016,60 @@ module v5_spike_replay_pe_cluster #(
                                 $fatal(1,"R9_ODD_BCAST_ZERO_MISMATCH p=%0d l=%0d", p, l);
                         end
 `endif
-                        if ((l % 2) == 0) begin : g_even
-                            wire signed [3:0] r9_cpair = 4'(r9_cor_q[p][l]) + 4'(r9_cor_q[p][l+1]);
+                        if(l==31)begin:g_c_term
+                            logic signed [11:0] w;
+                            (* use_dsp="no" *) logic signed [18:0] low,high;
+                            logic [47:0] term;
+                            always_ff @(posedge clk)begin
+                                if(r9_ceb)w<=r9_b[11:0];
+                                if(issue_valid_q[p])begin
+                                    // The DSP sees the sign-filled low field as a
+                                    // positive residue. Here low is already signed.
+                                    low<=w*factor_q;
+                                    high<=w*($signed(high_factor)+$signed({5'd0,factor_q[6]}));
+                                end
+                                if(quad_v[p][0])term<=(48'(high)<<<20)+48'(low);
+                            end
+                            assign lane_c[p]=term;
+                        end else begin:g_cascade
+                            localparam integer D=(l%4)+(l>=28);
+                            localparam integer AR=D>2 ? 2 : D;
+                            localparam integer BR=D==0 ? 1 : 2;
+                            wire [4:0] token={quad_v[p],issue_valid_q[p]};
+                            logic [29:0] late_a;
+                            logic [17:0] late_b,late_b2;
+                            always_ff @(posedge clk)begin
+                                late_a<=r9_a;
+                                if(r9_ceb)late_b<=r9_b;
+                                late_b2<=late_b;
+                            end
+                            wire [29:0] a_in=D==3 ? late_a : r9_a;
+                            wire [17:0] b_in=D==3 ? late_b2 : D==2 ? late_b : r9_b;
+                            wire [47:0] cascade_in;
+                            if(l%4==0)assign cascade_in=48'd0;
+                            else assign cascade_in=r9_pcout[p][l-1];
+                            wire [47:0] partial_sum;
+                            if(D==3)assign quad_p[p][l/4]=partial_sum;
                             DSP48E2 #(
-                                .AREG(0), .ACASCREG(0), .BREG(1), .BCASCREG(1), .CREG(0), .DREG(0), .ADREG(0),
-                                .MREG(0), .PREG(1), .OPMODEREG(0), .ALUMODEREG(0), .INMODEREG(0),
-                                .CARRYINREG(0), .CARRYINSELREG(0), .AMULTSEL("A"), .BMULTSEL("B"),
-                                .A_INPUT("DIRECT"), .B_INPUT("DIRECT"), .PREADDINSEL("A"),
-                                .USE_MULT("MULTIPLY"), .USE_SIMD("ONE48"), .USE_PATTERN_DETECT("NO_PATDET")
-                            ) u_r9_dsp (
-                                .CLK(clk), .A(r9_a), .B(r9_b), .C({{44{r9_cpair[3]}}, r9_cpair}), .D(27'd0),
-                                .ACIN(30'd0), .BCIN(18'd0), .PCIN(48'd0), .CARRYCASCIN(1'b0), .MULTSIGNIN(1'b0),
-                                .CARRYIN(1'b0), .CARRYINSEL(3'd0), .ALUMODE(4'd0), .INMODE(5'd0),
-                                .OPMODE(9'b000110101),
-                                .CEA1(1'b0), .CEA2(1'b0), .CEB1(1'b0), .CEB2(r9_ceb), .CEC(1'b0), .CED(1'b0),
-                                .CEAD(1'b0), .CEM(1'b0), .CEP(issue_valid_q[p]), .CECTRL(1'b0), .CEINMODE(1'b0),
-                                .CEALUMODE(1'b0), .CECARRYIN(1'b0),
-                                .RSTA(1'b0), .RSTB(1'b0), .RSTC(1'b0), .RSTD(1'b0), .RSTM(1'b0), .RSTP(1'b0),
-                                .RSTCTRL(1'b0), .RSTINMODE(1'b0), .RSTALUMODE(1'b0), .RSTALLCARRYIN(1'b0),
-                                .P(), .PCOUT(r9_pcout[p][l]), .ACOUT(), .BCOUT(), .CARRYCASCOUT(), .CARRYOUT(),
-                                .MULTSIGNOUT(), .OVERFLOW(), .UNDERFLOW(), .PATTERNDETECT(), .PATTERNBDETECT(), .XOROUT()
-                            );
-                        end else begin : g_odd
-                            DSP48E2 #(
-                                .AREG(0), .ACASCREG(0), .BREG(1), .BCASCREG(1), .CREG(0), .DREG(0), .ADREG(0),
-                                .MREG(1), .PREG(1), .OPMODEREG(0), .ALUMODEREG(0), .INMODEREG(0),
-                                .CARRYINREG(0), .CARRYINSELREG(0), .AMULTSEL("A"), .BMULTSEL("B"),
-                                .A_INPUT("DIRECT"), .B_INPUT("DIRECT"), .PREADDINSEL("A"),
-                                .USE_MULT("MULTIPLY"), .USE_SIMD("ONE48"), .USE_PATTERN_DETECT("NO_PATDET")
-                            ) u_r9_dsp (
-                                .CLK(clk), .A(r9_a), .B(r9_b), .C(48'd0), .D(27'd0),
-                                .ACIN(30'd0), .BCIN(18'd0), .PCIN(r9_pcout[p][l-1]), .CARRYCASCIN(1'b0), .MULTSIGNIN(1'b0),
-                                .CARRYIN(1'b0), .CARRYINSEL(3'd0), .ALUMODE(4'd0), .INMODE(5'd0),
-                                .OPMODE(9'b000010101),
-                                .CEA1(1'b0), .CEA2(1'b0), .CEB1(1'b0), .CEB2(r9_ceb), .CEC(1'b0), .CED(1'b0),
-                                .CEAD(1'b0), .CEM(issue_valid_q[p]), .CEP(valid_pipe[p][0]), .CECTRL(1'b0), .CEINMODE(1'b0),
-                                .CEALUMODE(1'b0), .CECARRYIN(1'b0),
-                                .RSTA(1'b0), .RSTB(1'b0), .RSTC(1'b0), .RSTD(1'b0), .RSTM(1'b0), .RSTP(1'b0),
-                                .RSTCTRL(1'b0), .RSTINMODE(1'b0), .RSTALUMODE(1'b0), .RSTALLCARRYIN(1'b0),
-                                .P(r9_pair_p[p][l/2]), .PCOUT(r9_pcout[p][l]), .ACOUT(), .BCOUT(), .CARRYCASCOUT(), .CARRYOUT(),
-                                .MULTSIGNOUT(), .OVERFLOW(), .UNDERFLOW(), .PATTERNDETECT(), .PATTERNBDETECT(), .XOROUT()
+                                .AREG(AR),.ACASCREG(AR),.BREG(BR),.BCASCREG(BR),
+                                .CREG(0),.DREG(0),.ADREG(0),.MREG(1),.PREG(1),
+                                .OPMODEREG(0),.ALUMODEREG(0),.INMODEREG(0),
+                                .CARRYINREG(0),.CARRYINSELREG(0),.AMULTSEL("A"),.BMULTSEL("B"),
+                                .A_INPUT("DIRECT"),.B_INPUT("DIRECT"),.PREADDINSEL("A"),
+                                .USE_MULT("MULTIPLY"),.USE_SIMD("ONE48"),.USE_PATTERN_DETECT("NO_PATDET")
+                            ) u_quad (
+                                .CLK(clk),.A(a_in),.B(b_in),.C(l==28 ? lane_c[p] : 48'd0),.D(27'd0),
+                                .ACIN(30'd0),.BCIN(18'd0),.PCIN(cascade_in),.CARRYCASCIN(1'b0),.MULTSIGNIN(1'b0),
+                                .CARRYIN(1'b0),.CARRYINSEL(3'd0),.ALUMODE(4'd0),.INMODE(5'd0),
+                                .OPMODE(l==28 ? 9'b000110101 : (l%4)==0 ? 9'b000000101 : 9'b000010101),
+                                .CEA1(AR==2),.CEA2(AR!=0),.CEB1(D>=2 || (D==1 && r9_ceb)),
+                                .CEB2(D!=0 || r9_ceb),.CEC(1'b0),.CED(1'b0),
+                                .CEAD(1'b0),.CEM(token[D]),.CEP(token[D+1]),.CECTRL(1'b0),.CEINMODE(1'b0),
+                                .CEALUMODE(1'b0),.CECARRYIN(1'b0),
+                                .RSTA(1'b0),.RSTB(1'b0),.RSTC(1'b0),.RSTD(1'b0),.RSTM(1'b0),.RSTP(1'b0),
+                                .RSTCTRL(1'b0),.RSTINMODE(1'b0),.RSTALUMODE(1'b0),.RSTALLCARRYIN(1'b0),
+                                .P(partial_sum),.PCOUT(r9_pcout[p][l]),.ACOUT(),.BCOUT(),.CARRYCASCOUT(),.CARRYOUT(),
+                                .MULTSIGNOUT(),.OVERFLOW(),.UNDERFLOW(),.PATTERNDETECT(),.PATTERNBDETECT(),.XOROUT()
                             );
                         end
                         assign sum_pipe[p][0][l] = '0;
@@ -2033,35 +2152,27 @@ module v5_spike_replay_pe_cluster #(
     generate
         if ((ENABLE_DUAL_POSITION != 0) && (DUAL_PE_COUNT > 0)) begin : g_dual_odd_tree
             for (genvar p = 0; p < PE_COUNT; p = p + 1) begin : g_pe
-                if ((ENABLE_R9_DSP_PAIR != 0) && (p < DUAL_PE_COUNT) && (p < DSP_PRODUCT_PE_COUNT)) begin : g_r9_odd
-                    // Same stage boundaries as the legacy odd tree (q4 / h / s3 / root),
-                    // fed by the 16 DSP pair sums (valid with valid_pipe[1]).
-                    (* use_dsp = "no" *) logic signed [17:0] r9_q_q [0:5];
-                    (* use_dsp = "no" *) logic signed [17:0] r9_h_q [0:1];
-                    (* use_dsp = "no" *) logic signed [17:0] r9_s3_q;
-                    logic [4:0] r9_bc_q, r9_bc2_q;
-                    wire signed [15:0] r9_po [0:15];
-                    wire [15:0] r9_pb;
-                    for (genvar k = 0; k < 16; k = k + 1) begin : g_k
-                        assign r9_po[k] = $signed(r9_pair_p[p][k][35:20]);
-                        assign r9_pb[k] = r9_pair_p[p][k][19];
+                if ((ENABLE_WINOGRAD_F23 != 0) && (ENABLE_R9_DSP_PAIR != 0) && (p < DUAL_PE_COUNT) && (p < DSP_PRODUCT_PE_COUNT)) begin : g_r9_odd
+                    // Signed low field borrows exactly one from the upper field.
+                    logic signed [TREE_W-1:0] tree [2:4][0:7];
+                    for (genvar k=0;k<8;k++) begin : g_four
+                        wire [47:0] x=quad_p[p][k];
+                        always_ff @(posedge clk)
+                            if (valid_pipe[p][1] && (dual_pipe[p][1] || pair_pipe[p][1]))
+                                tree[2][k] <= $signed(x[39:20]) + TREE_W'(x[19]);
+                    end
+                    for (genvar d=3;d<=4;d++) begin : g_level
+                        for (genvar k=0;k<(32>>d);k++) begin : g_node
+                            always_ff @(posedge clk)
+                                if (valid_pipe[p][d-1] && (dual_pipe[p][d-1] || pair_pipe[p][d-1]))
+                                    tree[d][k] <= tree[d-1][2*k] + tree[d-1][2*k+1];
+                        end
                     end
                     always_ff @(posedge clk) begin
-                        if (valid_pipe[p][1] && dual_pipe[p][1]) begin
-                            for (int k = 0; k < 5; k++)
-                                r9_q_q[k] <= 18'(r9_po[3*k]) + 18'(r9_po[3*k+1]) + 18'(r9_po[3*k+2]);
-                            r9_q_q[5] <= 18'(r9_po[15]);
-                            r9_bc_q   <= 5'($countones(r9_pb));
+                        if (valid_pipe[p][4] && (dual_pipe[p][4] || pair_pipe[p][4])) begin
+                            odd_root_q[p] <= tree[4][0] + tree[4][1];
+                            prior_half_q[p] <= component_pipe[p][4][1] ? tree[4][0] : tree[4][1];
                         end
-                        if (valid_pipe[p][2] && dual_pipe[p][2]) begin
-                            r9_h_q[0] <= r9_q_q[0] + r9_q_q[1] + r9_q_q[2];
-                            r9_h_q[1] <= r9_q_q[3] + r9_q_q[4] + r9_q_q[5];
-                            r9_bc2_q  <= r9_bc_q;
-                        end
-                        if (valid_pipe[p][3] && dual_pipe[p][3])
-                            r9_s3_q <= r9_h_q[0] + r9_h_q[1] + 18'(r9_bc2_q);
-                        if (valid_pipe[p][4] && dual_pipe[p][4])
-                            odd_root_q[p] <= r9_s3_q;
                     end
                 end else if (p < DUAL_PE_COUNT) begin : g_active_odd
                     // Registered 1-level-per-clock LUT6_2+CARRY8 ternary/binary reduction:
@@ -2132,7 +2243,8 @@ module v5_spike_replay_pe_cluster #(
                 for (genvar node=0; node<(TREE_NODES >> level); node=node+1) begin : g_node
                     localparam integer NODE_W = tree_node_width(p,level,node);
                     wire signed [NODE_W-1:0] node_sum;
-                    if(ENABLE_WINOGRAD_F23!=0 && level==TREE_LEVELS) begin:g_correct_root
+                    if(ENABLE_WINOGRAD_F23!=0 && level==TREE_LEVELS &&
+                       !(ENABLE_R9_DSP_PAIR && p < DSP_PRODUCT_PE_COUNT)) begin:g_correct_root
                         wire [CORR_W-1:0] correction=
                             correction_pipe[p/BROADCAST_GROUP_SIZE][level-1][0]+
                             correction_pipe[p/BROADCAST_GROUP_SIZE][level-1][1];
@@ -2140,9 +2252,11 @@ module v5_spike_replay_pe_cluster #(
                             NODE_W'(sum_pipe[p][level-1][1])+NODE_W'(correction);
                     end else assign node_sum=NODE_W'(sum_pipe[p][level-1][node*2])+
                         NODE_W'(sum_pipe[p][level-1][node*2+1]);
-                    if ((ENABLE_R9_DSP_PAIR != 0) && (p < DSP_PRODUCT_PE_COUNT) && (level == 1)) begin : g_r9_level1
-                        // The DSP pair P register is this node's register (same CE/latency).
-                        assign sum_pipe[p][level][node] = TREE_W'($signed(r9_pair_p[p][node][19:0]));
+                    if ((ENABLE_WINOGRAD_F23 != 0) && (ENABLE_R9_DSP_PAIR != 0) && (p < DSP_PRODUCT_PE_COUNT) && (level == 1)) begin : g_r9_level1
+                        assign sum_pipe[p][level][node]='0;
+                    end else if(QUAD && p<DSP_PRODUCT_PE_COUNT && level==2)begin:g_quad
+                        always_ff @(posedge clk)if(valid_pipe[p][1])
+                            sum_pipe[p][level][node]<=quad_p[p][node][19:0];
                     end else begin : g_level_reg
                         always_ff @(posedge clk)
                             if (valid_pipe[p][level-1])
@@ -2251,6 +2365,11 @@ module v5_spike_replay_pe_cluster #(
             win_addsub1[pe_comb_i] = {win_sum1[pe_comb_i],1'b1} +
                 {win_term1_xor[pe_comb_i],win_subtract1[pe_comb_i]};
             win_sum1[pe_comb_i] = $signed(win_addsub1[pe_comb_i][WIN_ACC_W:1]);
+            for (int o=0;o<4;o++)
+                prior_sum[pe_comb_i][o]=inverse2d_add(prior_acc[pe_comb_i][o],
+                    WIN_ACC_W'(bias_pipe[pe_comb_i][TREE_LEVELS]), odd_root_q[pe_comb_i],
+                    prior_half_q[pe_comb_i], split_pipe[pe_comb_i][TREE_LEVELS],
+                    first_pipe[pe_comb_i][TREE_LEVELS], component_pipe[pe_comb_i][TREE_LEVELS][3:0],o);
             win_sum2[pe_comb_i]=inverse2d_add(win_acc2[pe_comb_i],WIN_ACC_W'(bias_pipe[pe_comb_i][TREE_LEVELS]),
                 sum_pipe[pe_comb_i][TREE_LEVELS][0],split_selected_sum_q[pe_comb_i],split_pipe[pe_comb_i][TREE_LEVELS],first_pipe[pe_comb_i][TREE_LEVELS],component_pipe[pe_comb_i][TREE_LEVELS][3:0],2);
             win_sum3[pe_comb_i]=inverse2d_add(win_acc3[pe_comb_i],WIN_ACC_W'(bias_pipe[pe_comb_i][TREE_LEVELS]),
@@ -2282,6 +2401,10 @@ module v5_spike_replay_pe_cluster #(
             issue_depthwise_q[pe_seq_i] <= in_depthwise;
             issue_win_q[pe_seq_i] <= (ENABLE_WINOGRAD_F23 != 0) && in_winograd_f23;
             issue_dual_q[pe_seq_i] <= (ENABLE_DUAL_POSITION != 0) && (pe_seq_i < DUAL_PE_COUNT) && in_dual_position;
+            issue_pair_q[pe_seq_i] <= in_tile_pair;
+            quad_pair[pe_seq_i]<={quad_pair[pe_seq_i][1:0],issue_pair_q[pe_seq_i]};
+            pair_pipe[pe_seq_i] <= {pair_pipe[pe_seq_i][TREE_LEVELS-1:0],
+                QUAD ? quad_pair[pe_seq_i][2] : issue_pair_q[pe_seq_i]};
             issue_component_q[pe_seq_i] <= in_winograd_component;
             issue_2d_q[pe_seq_i] <= in_winograd_f23 && in_winograd_2d;
             issue_split_q[pe_seq_i] <= (ENABLE_F23_EXACT_EXTENSION != 0) &&
@@ -2315,17 +2438,24 @@ module v5_spike_replay_pe_cluster #(
         // Leaf-product registers are generated above. One tree level per clock.
         for (pe_seq_i = 0; pe_seq_i < PE_COUNT;
              pe_seq_i = pe_seq_i + 1) begin
-            valid_pipe[pe_seq_i][0] <= issue_valid_q[pe_seq_i];
+            valid_pipe[pe_seq_i][0] <= QUAD ? quad_v[pe_seq_i][2] : issue_valid_q[pe_seq_i];
             if (valid_pipe[pe_seq_i][TREE_LEVELS-1]) begin
                 split_selected_sum_q[pe_seq_i] <=
                     (component_pipe[pe_seq_i][TREE_LEVELS-1][1] ?
                         sum_pipe[pe_seq_i][TREE_LEVELS-1][0] :
                         sum_pipe[pe_seq_i][TREE_LEVELS-1][1]) +
-                    ((ENABLE_WINOGRAD_F23!=0) ?
+                    ((ENABLE_WINOGRAD_F23!=0 &&
+                      !(ENABLE_R9_DSP_PAIR && pe_seq_i < DSP_PRODUCT_PE_COUNT)) ?
                         TREE_W'(component_pipe[pe_seq_i][TREE_LEVELS-1][1] ?
                             correction_pipe[pe_seq_i/BROADCAST_GROUP_SIZE][TREE_LEVELS-1][0] :
                             correction_pipe[pe_seq_i/BROADCAST_GROUP_SIZE][TREE_LEVELS-1][1]) : TREE_W'(0));
             end
+            if(QUAD)begin
+                {pos_pipe[pe_seq_i][0],bias_pipe[pe_seq_i][0],split_pipe[pe_seq_i][0],
+                 first_pipe[pe_seq_i][0],last_pipe[pe_seq_i][0],win_pipe[pe_seq_i][0],
+                 dual_pipe[pe_seq_i][0],mode2d_pipe[pe_seq_i][0],component_pipe[pe_seq_i][0]}
+                    <=quad_meta[pe_seq_i][2];
+            end else begin
             split_pipe[pe_seq_i][0] <= issue_split_q[pe_seq_i];
             first_pipe[pe_seq_i][0] <= issue_first_q[pe_seq_i];
             last_pipe[pe_seq_i][0] <= issue_last_q[pe_seq_i];
@@ -2337,6 +2467,7 @@ module v5_spike_replay_pe_cluster #(
             dual_pipe[pe_seq_i][0] <= issue_dual_q[pe_seq_i];
             mode2d_pipe[pe_seq_i][0] <= issue_2d_q[pe_seq_i];
             component_pipe[pe_seq_i][0] <= issue_component_q[pe_seq_i];
+            end
             for (meta_i = 0; meta_i < TREE_LEVELS;
                  meta_i = meta_i + 1) begin
                 valid_pipe[pe_seq_i][meta_i+1] <=
@@ -2366,10 +2497,14 @@ module v5_spike_replay_pe_cluster #(
                 out_acc_q[pe_seq_i] <= second_acc_q[pe_seq_i];
                 second_acc_q[pe_seq_i] <= third_acc_q[pe_seq_i];
                 third_acc_q[pe_seq_i] <= fourth_acc_q[pe_seq_i];
+                fourth_acc_q[pe_seq_i] <= tail_q[pe_seq_i][0];
+                for (int o=0;o<3;o++) tail_q[pe_seq_i][o] <= tail_q[pe_seq_i][o+1];
                 second_pos_q[pe_seq_i] <= second_pos_q[pe_seq_i]+1'b1;
             end
             if (valid_pipe[pe_seq_i][TREE_LEVELS]) begin
                 main_acc[pe_seq_i] <= main_sum[pe_seq_i];
+                if (pair_pipe[pe_seq_i][TREE_LEVELS])
+                    for (int o=0;o<4;o++) prior_acc[pe_seq_i][o] <= prior_sum[pe_seq_i][o];
                 if (mode2d_pipe[pe_seq_i][TREE_LEVELS]) begin
                     win_acc2[pe_seq_i]<=win_sum2[pe_seq_i];
                     win_acc3[pe_seq_i]<=win_sum3[pe_seq_i];
@@ -2399,6 +2534,20 @@ module v5_spike_replay_pe_cluster #(
                             second_acc_q[pe_seq_i] <= BW_ACC'(win_sum1[pe_seq_i] >>> 2);
                             third_acc_q[pe_seq_i] <= BW_ACC'(win_sum2[pe_seq_i] >>> 2);
                             fourth_acc_q[pe_seq_i] <= BW_ACC'(win_sum3[pe_seq_i] >>> 2);
+                            if (pair_pipe[pe_seq_i][TREE_LEVELS]) begin
+                                // Retire the saved tile before the current tile.
+                                second_pending_q[pe_seq_i] <= 3'd7;
+                                out_pos_q[pe_seq_i] <= pos_pipe[pe_seq_i][TREE_LEVELS] - POS_W'(4);
+                                second_pos_q[pe_seq_i] <= pos_pipe[pe_seq_i][TREE_LEVELS] - POS_W'(3);
+                                out_acc_q[pe_seq_i] <= BW_ACC'(prior_sum[pe_seq_i][0] >>> 2);
+                                second_acc_q[pe_seq_i] <= BW_ACC'(prior_sum[pe_seq_i][1] >>> 2);
+                                third_acc_q[pe_seq_i] <= BW_ACC'(prior_sum[pe_seq_i][2] >>> 2);
+                                fourth_acc_q[pe_seq_i] <= BW_ACC'(prior_sum[pe_seq_i][3] >>> 2);
+                                tail_q[pe_seq_i][0] <= BW_ACC'(main_sum[pe_seq_i] >>> 2);
+                                tail_q[pe_seq_i][1] <= BW_ACC'(win_sum1[pe_seq_i] >>> 2);
+                                tail_q[pe_seq_i][2] <= BW_ACC'(win_sum2[pe_seq_i] >>> 2);
+                                tail_q[pe_seq_i][3] <= BW_ACC'(win_sum3[pe_seq_i] >>> 2);
+                            end
                         end
                     end
                 end else begin
@@ -2412,35 +2561,15 @@ module v5_spike_replay_pe_cluster #(
             end
         end
 
-        if (!rst_n) begin
+        // First initializes every live accumulator from the current
+        // bias. Flush only occupancy, never distribute clear across the
+        // wide accumulator and serializer payload banks.
+        if (!rst_n || clear) begin
             issue_valid_q <= '0;
             out_valid_q <= '0;
-            for (pe_seq_i = 0; pe_seq_i < PE_COUNT;
-                 pe_seq_i = pe_seq_i + 1) begin
+            for (pe_seq_i = 0; pe_seq_i < PE_COUNT; pe_seq_i++) begin
                 valid_pipe[pe_seq_i] <= '0;
-                first_pipe[pe_seq_i] <= '0;
-                last_pipe[pe_seq_i] <= '0;
-                second_pending_q[pe_seq_i] <= 1'b0;
-                main_acc[pe_seq_i] <= '0;
-                win_acc1[pe_seq_i] <= '0;
-                win_acc2[pe_seq_i] <= '0;
-                win_acc3[pe_seq_i] <= '0;
-                out_pos_q[pe_seq_i] <= '0;
-                out_acc_q[pe_seq_i] <= '0;
-            end
-        end else if (clear) begin
-            issue_valid_q <= '0;
-            out_valid_q <= '0;
-            for (pe_seq_i = 0; pe_seq_i < PE_COUNT;
-                 pe_seq_i = pe_seq_i + 1) begin
-                valid_pipe[pe_seq_i] <= '0;
-                first_pipe[pe_seq_i] <= '0;
-                last_pipe[pe_seq_i] <= '0;
-                second_pending_q[pe_seq_i] <= 1'b0;
-                main_acc[pe_seq_i] <= '0;
-                win_acc1[pe_seq_i] <= '0;
-                win_acc2[pe_seq_i] <= '0;
-                win_acc3[pe_seq_i] <= '0;
+                second_pending_q[pe_seq_i] <= '0;
             end
         end
     end
@@ -2570,6 +2699,9 @@ module v5_spike_replay_pe_cluster #(
         if (rst_n && !clear && ((ENABLE_WINOGRAD_F23 != 0) || (ENABLE_DUAL_POSITION != 0))) begin
             for (integer p = 0; p < PE_COUNT; p = p + 1) begin
                 if (valid_pipe[p][TREE_LEVELS] && last_pipe[p][TREE_LEVELS]) begin
+                    if (pair_pipe[p][TREE_LEVELS])
+                        for (int o=0;o<4;o++)
+                            if (prior_sum[p][o][1:0] != 0) $fatal(1,"F23_PRIOR_TILE_NOT_DIVISIBLE_BY_FOUR");
                     if (second_pending_q[p]) $fatal(1, "F23_RESULT_SERIALIZER_COLLISION");
                     if (win_pipe[p][TREE_LEVELS] && (main_sum[p][0] || win_sum1[p][0]))
                         $fatal(1, "F23_INVERSE_NOT_EXACTLY_DIVISIBLE_BY_TWO");

@@ -12,7 +12,7 @@
  *     as Normal Non-Cacheable (NORM_NONCACHE | INNER_SHAREABLE) so incoming UDP
  *     slices copy straight from GEM3 RX buffers into PL's ring slot with zero
  *     intermediate copies and zero per-image DCacheFlush overhead.
- *   - Launches ONE single N = 50,000 continuous cross-image campaign on r10s+
+ *   - Launches ONE single N = 50,000 continuous cross-image campaign on streaming-enabled
  *     (REG_STREAM_MAGIC == 0x5354524D "STRM") so images 1..49,998 run with zero
  *     inter-campaign startup/drain bubbles (~239.28 FPS / ~914.81 GOPS live),
  *     while maintaining automatic 16-image ping-pong fallback for legacy bitstreams.
@@ -153,7 +153,7 @@ typedef struct {
     uint32_t eth_board_ip;       /* 0xC8 */
     uint32_t eth_rx_packets;     /* 0xCC */
     uint32_t eth_tx_packets;     /* 0xD0 */
-    uint32_t stream_mode_hw;     /* 0xD4: 1 = r10s HW ring, 0 = legacy 16-img fallback */
+    uint32_t stream_mode_hw;     /* 0xD4: 1 = HW ring streaming, 0 = legacy 16-img fallback */
     uint32_t stream_write_seq;   /* 0xD8 */
     uint32_t stream_starve_cyc;  /* 0xDC */
     uint32_t stream_result_bp;   /* 0xE0 */
@@ -279,7 +279,7 @@ static uint64_t g_sweep_t0          = 0u;
 static uint64_t g_latest_pl_cycles  = 0u;
 static uint32_t g_prev_retire_cyc32 = 0u;
 
-/* Legacy 16-image fallback state (when running on older non-r10s bitstreams) */
+/* Legacy 16-image fallback state (when running on older non-streaming bitstreams) */
 static uint32_t g_leg_active        = 0u;
 static uint32_t g_leg_base_img      = 0u;
 static uint32_t g_leg_count         = 0u;
@@ -895,7 +895,7 @@ static void pl_service_nonblocking(void)
             g_summary->status = g_state;
         }
     } else {
-        /* Legacy 16-image campaign fallback for pre-r10s bitstreams */
+        /* Legacy 16-image campaign fallback for non-streaming bitstreams */
         if (g_leg_active) {
             while (g_leg_got < g_leg_count) {
                 uint32_t head = pl_rd(SPK_REG_V8_RESULT_HEAD);

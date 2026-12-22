@@ -100,8 +100,13 @@ module v5_p24_transformer_weighted_layer #(
         (PE_COUNT <= 1) ? 1 : $clog2(PE_COUNT + 1),
     parameter integer ENABLE_R7_COARSE_CLOCK_GATING = 0,
     parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0,
-    parameter bit ENABLE_R7_POSTPROCESS_HOLD = 1'b0
+    parameter bit ENABLE_R7_POSTPROCESS_HOLD = 1'b0,
+    parameter integer STATIC_SHARED_ARRAY = 0
 )(
+    input wire att_share_valid,
+    input wire [863:0] att_share_a,
+    input wire [95:0] att_share_b,
+    output wire [895:0] att_share_p,
     input  logic clk,
     input  logic rst_n,
     input  tri1 winograd_layer_enable,
@@ -994,13 +999,14 @@ module v5_p24_transformer_weighted_layer #(
     always_ff @(posedge clk) begin
         if (!rst_n || clear_fire) private_mode_q <= 1'b0;
         else if (start_fire) private_mode_q <=
-            (ENABLE_TF_PRIVATE_LINEAR != 0) && (USE_EXTERNAL_COMPUTE != 0) &&
+            (STATIC_SHARED_ARRAY != 0) ? 1'b1 :
+            ((ENABLE_TF_PRIVATE_LINEAR != 0) && (USE_EXTERNAL_COMPUTE != 0) &&
             layer_linear_mode && !layer_depthwise &&
             !layer_external_activation_source &&
             ((layer_position_count==196) ||
              (((PRIVATE_SPATIAL_LANES>=1 && PRIVATE_SPATIAL_LANES<=3)) && (layer_position_count==1))) &&
             (layer_group_count>=1) && (layer_group_count<=24) &&
-            (layer_resident_consumer_count==1);
+            (layer_resident_consumer_count==1));
     end
     wire [383:0] private_parallel_spikes;
     // Certified boundary clear is captured beside the private endpoint.
@@ -1145,20 +1151,27 @@ module v5_p24_transformer_weighted_layer #(
         end
 `endif
         assign private_stage_begin_ready = private_stage_begin_ready_raw && tf_priv_awake && !tf_priv_pending_clear_q;
+        wire [OUTPUT_TILE_W-1:0] stage_tile_idx_c =
+            OUTPUT_TILE_W'((endpoint_stage_begin_tile_tag - tile_tag_base_q)) + output_tile_base_q;
         v8_tf_private_linear_endpoint #(
             .ENABLE_R7_COARSE_CLOCK_GATING(ENABLE_R7_COARSE_CLOCK_GATING),
             .ENABLE_R8_TF_ZERO_ISOLATION(ENABLE_R8_TF_ZERO_ISOLATION),
+            .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
             .SPATIAL_LANES(PRIVATE_SPATIAL_LANES),
             .POS_W(POS_W), .POSITION_COUNT_W(POSITION_COUNT_W),
             .GROUP_W(EXTERNAL_GROUP_W), .OUTPUT_W(OUTPUT_W),
             .TILE_TAG_W(TILE_TAG_W), .ACC_W(BW_ACC)
         ) u_endpoint (
-            .power_root_clk(clk), .clk(tf_priv_clk), .rst_n(rst_n), .clear(tf_priv_clear_to_ep),
+                    .att_share_valid(att_share_valid),.att_share_a(att_share_a),
+        .att_share_b(att_share_b),.att_share_p(att_share_p),
+.power_root_clk(clk), .clk(tf_priv_clk), .rst_n(rst_n), .clear(tf_priv_clear_to_ep),
             .stage_begin_valid(private_mode_q && endpoint_stage_begin_valid && tf_priv_awake && !tf_priv_pending_clear_q),
             .stage_begin_ready(private_stage_begin_ready_raw),
             .stage_begin_group_count(endpoint_stage_begin_group_count),
             .stage_begin_output_count(endpoint_stage_begin_output_count),
             .stage_begin_tile_tag(endpoint_stage_begin_tile_tag),
+            .stage_begin_depthwise(depthwise_q),
+            .stage_begin_output_base(tile_to_output_base(stage_tile_idx_c)),
             .stage_weight_valid(private_mode_q && endpoint_stage_weight_valid),
             .stage_weight_ready(private_stage_weight_ready),
             .stage_weight_data(endpoint_stage_weight_data),
@@ -1182,7 +1195,10 @@ module v5_p24_transformer_weighted_layer #(
             .cfg_group_count(endpoint_cfg_group_count),
             .cfg_output_base(endpoint_cfg_output_base),
             .cfg_tile_tag(endpoint_cfg_tile_tag),
+            .cfg_depthwise(endpoint_cfg_depthwise),
             .cfg_use_group_mask((ENABLE_EXACT_EVENT_SUPPORT != 0) &&
+                !endpoint_cfg_depthwise &&
+                !((STATIC_SHARED_ARRAY != 0) && external_activation_source_q) &&
                 (endpoint_cfg_group_count>=MIN_PRIVATE_EVENT_SUPPORT_GROUPS) &&
                 (endpoint_cfg_group_count<=MAX_EVENT_SUPPORT_GROUPS)),
             .group_mask_valid(private_mode_q && endpoint_group_mask_valid),
@@ -1622,6 +1638,7 @@ module v5_p24_transformer_weighted_layer #(
         .ENABLE_PRIVATE_READY_CERTIFICATE(((PRIVATE_SPATIAL_LANES>=1 && PRIVATE_SPATIAL_LANES<=3) || PRIVATE_SPATIAL_LANES==4)),
         .ENABLE_SHARED_READY_PARTITION(((PRIVATE_SPATIAL_LANES>=1 && PRIVATE_SPATIAL_LANES<=3) || PRIVATE_SPATIAL_LANES==4)),
         .ENABLE_SHARED_REQUEST_PARTITION(((PRIVATE_SPATIAL_LANES>=1 && PRIVATE_SPATIAL_LANES<=3) || PRIVATE_SPATIAL_LANES==4)),
+        .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
         .TF_DW_TAPS_PER_PE(TF_DW_TAPS_PER_PE),
         .ENABLE_WINOGRAD_F23(ENABLE_WINOGRAD_F23),
         .PE_COUNT(PE_COUNT), .LANES(LANES),
@@ -2767,6 +2784,10 @@ module v5_p24_transformer_weighted_layer #(
     always_ff @(posedge clk) if(rst_n && private_mode_q && private_activation_req_valid && !private_clear_q) begin
         if(((PRIVATE_SPATIAL_LANES>=1 && PRIVATE_SPATIAL_LANES<=3) || PRIVATE_SPATIAL_LANES==4) && (shell_private_req_ready !== endpoint_activation_req_ready))
             $fatal(1,"PRIVATE_READY_OWNER_CERTIFICATE");
+    end
+    always_ff @(posedge clk) if(rst_n && !clear_fire && (STATIC_SHARED_ARRAY != 0)) begin
+        if(external_compute_stage_begin_valid || external_compute_start_valid)
+            $fatal(1,"STATIC_TF_TOUCHED_SHARED_FABRIC");
     end
 
     // synthesis translate_off

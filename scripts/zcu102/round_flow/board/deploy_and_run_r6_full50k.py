@@ -35,7 +35,7 @@ VERSIONS_JSON = (
     else REPO_ROOT / "circuit_versions.json"
 )
 TCL_WORKER = BOARD_DIR / "r6_full50k_jtag.tcl"
-ETH_TCL_WORKER = BOARD_DIR / "r10s_eth_jtag.tcl"
+ETH_TCL_WORKER = BOARD_DIR / "eth_stream_jtag.tcl"
 PAYLOADS_DIR = REPO_ROOT / "weights"
 LABELS_TXT = REPO_ROOT / "weights/labels.txt"
 
@@ -233,7 +233,7 @@ def load_version_registry() -> dict:
                 f"[WARN] Failed to read {VERSIONS_JSON} ({exc}); falling back to bitstream auto-discovery.",
                 file=sys.stderr,
             )
-    return {"default": "r10s", "versions": {}}
+    return {"default": "zcu102_300mhz", "versions": {}}
 
 
 def discover_bitstreams() -> list[Path]:
@@ -252,7 +252,7 @@ def discover_bitstreams() -> list[Path]:
 
 
 def infer_meta_from_bit_name(bit_path: Path) -> tuple[str, str]:
-    """Infer (version_tag, build_id_or_auto) from bitstream filename like spikformer_300mhz_r10s_26120901.bit."""
+    """Infer (version_tag, build_id_or_auto) from bitstream filename like spikformer_zcu102_300mhz.bit."""
     stem = bit_path.stem
     m = re.match(r"^spikformer_(?:\d+mhz_)?(.+)_([0-9a-fA-F]{8})$", stem, flags=re.I)
     if m:
@@ -273,7 +273,7 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
         ver_name = args.version or inf_tag
         build_id = args.build_id if args.build_id is not None else "auto"
         desc = f"Custom bitstream ({bit_path.name})"
-        reg_transport = "eth" if "r10s" in ver_name.lower() else "sd"
+        reg_transport = "eth"
         for k, meta in versions.items():
             cand = (REPO_ROOT / meta.get("bitstream", "")).resolve()
             if cand == bit_path:
@@ -307,7 +307,7 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
             "bitstream": bit_path,
             "build_id": build_id,
             "clock_mhz": clock_mhz,
-            "transport": "eth" if "r10s" in ver_name.lower() else "sd",
+            "transport": "eth",
         }
 
     if args.version:
@@ -330,7 +330,7 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
                 "bitstream": bit_path,
                 "build_id": build_id,
                 "clock_mhz": clock_mhz,
-                "transport": meta.get("transport", "eth" if "r10s" in key.lower() else "sd"),
+                "transport": meta.get("transport", "eth"),
             }
         norm = key.lower().replace("-", "")
         for p in discover_bitstreams():
@@ -344,13 +344,13 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
                     "bitstream": p,
                     "build_id": build_id,
                     "clock_mhz": clock_mhz,
-                    "transport": "eth" if "r10s" in pnorm else "sd",
+                    "transport": "eth",
                 }
         raise ValueError(
             f"Circuit version '{args.version}' not found; register it in bitstream/circuit_versions.json or pass --bit <path>."
         )
 
-    default_key = reg.get("default", "r10s") if args.best else "r6b"
+    default_key = reg.get("default", "zcu102_300mhz")
     if default_key in versions:
         meta = versions[default_key]
         bit_path = (REPO_ROOT / meta["bitstream"]).resolve()
@@ -362,7 +362,7 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
             "bitstream": bit_path,
             "build_id": build_id,
             "clock_mhz": clock_mhz,
-            "transport": meta.get("transport", "eth" if "r10s" in default_key.lower() else "sd"),
+            "transport": meta.get("transport", "eth"),
         }
 
     cands = discover_bitstreams()
@@ -376,7 +376,7 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
         "bitstream": bit_path,
         "build_id": args.build_id or "auto",
         "clock_mhz": args.clock_mhz or DEFAULT_PL_CLOCK_MHZ,
-        "transport": "eth" if "r10s" in inf_tag.lower() else "sd",
+        "transport": "eth",
     }
 
 
@@ -552,7 +552,7 @@ def print_version_list() -> int:
     print("Registered Circuit Versions (bitstream/circuit_versions.json):")
     for k, m in versions.items():
         tag = " [DEFAULT]" if k == default_k else ""
-        tr = m.get("transport", "eth" if "r10s" in k.lower() else "sd").upper()
+        tr = m.get("transport", "eth").upper()
         bp = (REPO_ROOT / m.get("bitstream", "")).resolve()
         ok = "READY" if bp.is_file() else "MISSING"
         print(f"  - {k:<8}{tag:<10} | BUILD_ID={m.get('build_id', 'auto'):<10} | {tr:<3} | {ok:<7} | {m.get('description', '')}")
@@ -1160,10 +1160,10 @@ def main() -> int:
         description="ZCU102 E-SpikeFormer 300.000 MHz universal deployment, 50,000-image inference & TI INA226 PL7 power runner"
     )
     ap.add_argument("--best", action="store_true", help="Select the default circuit version in bitstream/circuit_versions.json")
-    ap.add_argument("--version", default=None, help="Select a named circuit version (e.g., r10s)")
+    ap.add_argument("--version", default=None, help="Select a named circuit version (e.g., zcu102_300mhz)")
     ap.add_argument("--latest", action="store_true", help="Auto-select the most recent signed-off .bit bitstream on disk")
     ap.add_argument("--bit", type=Path, default=None, help="Path to an explicit .bit bitstream file (auto-reads REG_BUILD_ID)")
-    ap.add_argument("--build-id", default=None, help="Expected hardware REG_BUILD_ID (e.g., 0x26120901, or 'auto')")
+    ap.add_argument("--build-id", default=None, help="Expected hardware REG_BUILD_ID (e.g., 0x26122201, or 'auto')")
     ap.add_argument("--clock-mhz", type=float, default=None, help="PL core clock frequency in MHz (default: 300.0)")
     ap.add_argument("--every", type=int, default=5000, help="Progress print interval in images (default: 5000, includes 0/N row)")
     ap.add_argument(

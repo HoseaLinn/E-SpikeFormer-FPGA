@@ -1,0 +1,82 @@
+[
+  {
+    "slot": 0,
+    "file": "00_ILSVRC2012_val_00000293.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00000293.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 394
+  },
+  {
+    "slot": 1,
+    "file": "01_ILSVRC2012_val_00002138.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00002138.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 2,
+    "file": "02_ILSVRC2012_val_00003014.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00003014.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 3,
+    "file": "03_ILSVRC2012_val_00006697.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00006697.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 4,
+    "file": "04_ILSVRC2012_val_00007197.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00007197.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 5,
+    "file": "05_ILSVRC2012_val_00009111.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00009111.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 6,
+    "file": "06_ILSVRC2012_val_00009191.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00009191.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 7,
+    "file": "07_ILSVRC2012_val_00009346.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00009346.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 8,
+    "file": "08_ILSVRC2012_val_00009379.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00009379.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  },
+  {
+    "slot": 9,
+    "file": "09_ILSVRC2012_val_00009396.JPEG",
+    "source_imagenet_val": "ILSVRC2012_val_00009396.JPEG",
+    "wnid": "n01440764",
+    "ground_truth_class": 0,
+    "expected_top1_class": 0
+  }
+]

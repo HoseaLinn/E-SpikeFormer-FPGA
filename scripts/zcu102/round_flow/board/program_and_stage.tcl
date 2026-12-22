@@ -32,8 +32,8 @@ proc file_u32 {path offset} {
 connect
 configparams force-mem-accesses 1
 
-# Claude 12-07: the board sits in SD boot mode (BOOT_MODE_POR=0xE) without a usable boot image. After POR / rst -system the
-# BootROM's failing SD boot eventually wedges the DAP AXI-AP. Recover with rst -system, then immediately force JTAG boot via
+# If the board sits in SD boot mode (BOOT_MODE_POR=0xE) without a usable boot image, the
+# BootROM's failing SD boot can wedge the DAP AXI-AP. Recover with rst -system, then force JTAG boot via
 # BOOT_MODE_USER (0x100, survives a system reset) and reset again so the PS idles cleanly; DDR is brought up by the FSBL below.
 proc spk_sel_psu {} {
     catch {targets}

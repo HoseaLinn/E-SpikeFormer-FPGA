@@ -15,14 +15,21 @@ module v8_tf_private_linear_endpoint #(
     parameter integer TILE_TAG_W = 16,
     parameter integer ACC_W = 48,
     parameter integer ENABLE_R7_COARSE_CLOCK_GATING = 0,
-    parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0
+    parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0,
+    parameter integer STATIC_SHARED_ARRAY = 0
 )(
+    input wire att_share_valid,
+    input wire [863:0] att_share_a,
+    input wire [95:0] att_share_b,
+    output wire [895:0] att_share_p,
     input logic clk, rst_n, clear,
     input logic stage_begin_valid,
     output logic stage_begin_ready,
     input logic [GROUP_W-1:0] stage_begin_group_count,
     input logic [4:0] stage_begin_output_count,
     input logic [TILE_TAG_W-1:0] stage_begin_tile_tag,
+    input tri0 stage_begin_depthwise,
+    input tri0 [OUTPUT_W-1:0] stage_begin_output_base,
     input logic stage_weight_valid,
     output logic stage_weight_ready,
     input logic [63:0] stage_weight_data,
@@ -44,6 +51,7 @@ module v8_tf_private_linear_endpoint #(
     input logic [GROUP_W-1:0] cfg_group_count,
     input logic [OUTPUT_W-1:0] cfg_output_base,
     input logic [TILE_TAG_W-1:0] cfg_tile_tag,
+    input tri0 cfg_depthwise,
     input logic cfg_use_group_mask,
     input logic group_mask_valid,
     output logic group_mask_ready,
@@ -74,6 +82,7 @@ module v8_tf_private_linear_endpoint #(
         v8_zcu102_parallel_linear_endpoint #(
             .ENABLE_R7_COARSE_CLOCK_GATING(ENABLE_R7_COARSE_CLOCK_GATING),
             .ENABLE_R8_TF_ZERO_ISOLATION(ENABLE_R8_TF_ZERO_ISOLATION),
+            .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
             .SPATIAL_LANES(SPATIAL_LANES),.POS_W(POS_W),.POSITION_COUNT_W(POSITION_COUNT_W),.GROUP_W(GROUP_W),
             .OUTPUT_W(OUTPUT_W),.TILE_TAG_W(TILE_TAG_W),.ACC_W(ACC_W)
         ) parallel_endpoint(.*);

@@ -364,6 +364,30 @@ module v8_zcu102_encoded_tile_cache #(
             end
         end
     end
+    // One fall-through response slot. AXI RREADY depends only on local
+    // registered state, never on downstream weight decode or fault logic.
+    logic skid_valid_q;
+    logic [66:0] skid_payload_q;
+    wire reader_rready;
+    wire [66:0] bus_payload = {m_axi_rlast,m_axi_rresp,m_axi_rdata};
+    wire [66:0] reader_payload = skid_valid_q ? skid_payload_q : bus_payload;
+    assign m_axi_rready = rst_n && !clear && reader_busy && !skid_valid_q;
+    wire reader_rvalid = skid_valid_q || (m_axi_rvalid && m_axi_rready);
+    always_ff @(posedge clk) begin
+        if (!rst_n || clear) skid_valid_q <= 1'b0;
+        else if (skid_valid_q) begin
+            if (reader_rready) skid_valid_q <= 1'b0;
+        end else if (m_axi_rvalid && m_axi_rready && !reader_rready) begin
+            skid_valid_q <= 1'b1;
+            skid_payload_q <= bus_payload;
+        end
+    end
+`ifdef V5_SIM_ASSERTS
+    assert property(@(posedge clk) disable iff(!rst_n || clear)
+        reader_rvalid && !reader_rready |=> reader_rvalid && $stable(reader_payload));
+    assert property(@(posedge clk) disable iff(!rst_n || clear)
+        skid_valid_q |-> reader_busy && !m_axi_rready);
+`endif
     v5_axi64_burst_stream_reader #(.AXI_ADDR_W(AXI_ADDR_W),.COUNT_W(COUNT_W),
         .MAX_BURST_BEATS(MAX_BURST_BEATS),.MAX_OUTSTANDING_BURSTS(MAX_OUTSTANDING_BURSTS)) backing_reader(
         .clk(clk),.rst_n(rst_n),.clear(clear),
@@ -374,7 +398,8 @@ module v8_zcu102_encoded_tile_cache #(
         .bursts_issued(reader_bursts),.beats_forwarded(reader_beats),.output_backpressure_cycles(reader_bp),
         .descriptor_plan_cycles(reader_plan),.m_axi_araddr(m_axi_araddr),.m_axi_arlen(m_axi_arlen),
         .m_axi_arsize(m_axi_arsize),.m_axi_arburst(m_axi_arburst),.m_axi_arvalid(m_axi_arvalid),.m_axi_arready(m_axi_arready),
-        .m_axi_rdata(m_axi_rdata),.m_axi_rresp(m_axi_rresp),.m_axi_rvalid(m_axi_rvalid),.m_axi_rlast(m_axi_rlast),.m_axi_rready(m_axi_rready));
+        .m_axi_rdata(reader_payload[63:0]),.m_axi_rresp(reader_payload[65:64]),.m_axi_rvalid(reader_rvalid),
+        .m_axi_rlast(reader_payload[66]),.m_axi_rready(reader_rready));
 `ifdef V5_SIM_ASSERTS
     assert property(@(posedge clk)disable iff(!rst_n||clear)
         beat_valid&&!beat_ready|=>beat_valid&&$stable({beat_data,beat_last,beat_index,beat_error}))else $fatal(1,"ZCU_WEIGHT_CACHE_STALL");

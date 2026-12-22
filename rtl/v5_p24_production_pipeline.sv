@@ -59,7 +59,7 @@ module v5_p24_production_pipeline #(
     // Existing runtime algorithm hints remain gated by compile capabilities.
     parameter integer ENABLE_DEDICATED_TF_DIRECT_ONLY = 0,
     // Exact registered product mapping; no extra arithmetic pipeline stage.
-    parameter integer ENABLE_FULL_NATIVE_CONV_PRODUCT = 0,
+    parameter integer ENABLE_FULL_NATIVE_CONV_PRODUCT = 1,
     // -1 preserves the selected legacy half/full mapping.
     parameter integer CONV_NATIVE_PRODUCT_PE_COUNT = -1,
     parameter integer TF_PRIVATE_SPATIAL_LANES = 2,
@@ -89,7 +89,11 @@ module v5_p24_production_pipeline #(
     // Allow the continuous scheduler to prestart the next private Conv/Stem
     // child at the earliest certified Q/K/V boundary.  Default-off keeps the
     // signed release profile and frozen P82 two-image contract unchanged.
-    parameter integer ENABLE_EARLY_CONV_PRESTART = 0,
+    parameter integer ENABLE_EARLY_CONV_PRESTART = 1,
+    parameter integer ENABLE_INTER_IMAGE_PIPELINE = 1,
+    parameter integer STATIC_SHARED_ARRAY = 1,
+    parameter integer ENABLE_WINOGRAD_F23 = 1,
+    parameter integer ENABLE_CONV_DUAL_POSITION = 1,
     // Continuous campaigns arbitrate HP0 at accepted-burst boundaries instead
     // of reserving the whole port for one compute phase.  Telemetry remains a
     // separate synthesis knob because its five 64-bit incrementers are not on
@@ -123,8 +127,8 @@ module v5_p24_production_pipeline #(
     parameter integer ENABLE_R7_COARSE_CLOCK_GATING = 0,
     parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0,
     parameter integer ENABLE_R7_POSTPROCESS_HOLD = 0,
-    parameter integer ENABLE_R9_DSP_PAIR = 0,
-    parameter integer ENABLE_R8_ZERO_HOLD = 0
+    parameter integer ENABLE_R9_DSP_PAIR = 1,
+    parameter integer ENABLE_R8_ZERO_HOLD = 1
 )(
     input  logic clk,
     input  logic rst_n,
@@ -302,6 +306,7 @@ module v5_p24_production_pipeline #(
         BL_RETURN = 2'd3
     } batch_loader_state_t;
 
+    localparam integer CONCURRENT_CONV_HP0 = (ENABLE_DEDICATED_CONV_REPLAY != 0) || (STATIC_SHARED_ARRAY != 0);
     localparam logic [2:0] BATCH_KIND_FRONT   = 3'd0;
     localparam logic [2:0] BATCH_KIND_P4      = 3'd1;
     localparam logic [2:0] BATCH_KIND_SUFFIX  = 3'd2;
@@ -1059,7 +1064,7 @@ module v5_p24_production_pipeline #(
                                     !level0_switch_pending;
     assign pipeline_quiescent = batch_result_quiescent &&
                                 !core_conv_prestart_pending;
-    wire idle_l0_req_c = (ENABLE_DEDICATED_CONV_REPLAY != 0) &&
+    wire idle_l0_req_c = (CONCURRENT_CONV_HP0 != 0) &&
                          batch_mode_q && core_conv_compute_loan_control_q &&
                          !control_fault_active;
     wire pipeline_idle_quiescent_local = !busy && batch_result_quiescent_local &&
@@ -1335,7 +1340,7 @@ module v5_p24_production_pipeline #(
                 // certified result and re-arm the public latch.
                 batch_result_public_q <= 1'b0;
             else if (batch_mode_q && batch_result_valid &&
-                     batch_result_quiescent)
+                     (((STATIC_SHARED_ARRAY != 0) && core_conv_prestart_pending) ? static_tf_only_quiescent : batch_result_quiescent))
                 batch_result_public_q <= 1'b1;
 
             if (start_fire) begin
@@ -1440,17 +1445,18 @@ module v5_p24_production_pipeline #(
         (batch_command_image_index == prestart_cert_image_index_q) &&
         (batch_command_context == prestart_cert_context_q) &&
         (batch_command_tag == prestart_cert_front_tag_q);
+    wire static_tf_only_quiescent = !preloader_busy && !core_busy &&
+        !preloader_rd_outstanding && !transformer_axi_arvalid &&
+        !(level1_arb_transaction_outstanding && !level1_arb_transaction_owner_loader) &&
+        !(level1_arb_issue_pending && !level1_arb_issue_owner_loader);
     assign batch_adopt_prestarted_ready =
         batch_adopt_certificate_match &&
-        // The prestarted Conv child is expected to have captured its first
-        // compact-weight request and to be waiting for level-0 ownership.
-        // Therefore conv_service_busy is legal here; the transaction and
-        // owner checks below still prove that no AXI work escaped early.
-        !preloader_busy && !core_busy &&
+        ((STATIC_SHARED_ARRAY != 0) ? static_tf_only_quiescent :
+        (!preloader_busy && !core_busy &&
         !preloader_rd_outstanding && !level0_transaction_outstanding &&
         !level1_transaction_outstanding && !level0_switch_pending &&
         !level1_switch_pending && !level0_owner_compact &&
-        !level1_owner_compact;
+        !level1_owner_compact));
     // An early Q/K/V prestart deliberately parks one private Conv child while
     // the remaining Transformer commands of the same source image retire.
     // Match the complete source/next-context identity before allowing that
@@ -1475,10 +1481,7 @@ module v5_p24_production_pipeline #(
          (prestart_cert_context_q ? 4'd7 : 4'd1));
     assign batch_prestart_continuation_ready =
         batch_prestart_continuation_match &&
-        // Reuse the already-registered physical-quiescence cone and exclude
-        // only the intended parked child.  This admits no owner, AXI or
-        // loader activity that the ordinary command path would reject.
-        batch_result_quiescent;
+        ((STATIC_SHARED_ARRAY != 0) ? static_tf_only_quiescent : batch_result_quiescent);
     // An adoption request may never fall back to the ordinary quiescent path:
     // doing so would silently restart Conv if its prestart identity were lost.
     assign batch_transformer_overlap_ready =
@@ -1588,7 +1591,7 @@ module v5_p24_production_pipeline #(
         // Burst-token mode admits loader records independently; fairness and
         // response ownership are enforced by the ordered physical ledger.
         if (!rst_n || internal_clear || !batch_loader_lookahead_q ||
-            (ENABLE_DEDICATED_CONV_REPLAY != 0)) begin
+            (CONCURRENT_CONV_HP0 != 0)) begin
             preloader_record_pause_q <= 1'b0;
             preloader_record_grandfather_q <= 1'b0;
         end else begin
@@ -1618,7 +1621,7 @@ module v5_p24_production_pipeline #(
     // prestarted it. Keep its physical weight owner through dispatch/release
     // until the child's done certificate, then drain the original AXI ledger.
     // Shared-loan mode keeps its original command-scoped ownership contract.
-    wire dedicated_conv_owner_hold = (ENABLE_DEDICATED_CONV_REPLAY != 0) &&
+    wire dedicated_conv_owner_hold = (CONCURRENT_CONV_HP0 != 0) &&
         core_conv_compute_loan_control_q && !control_fault_active;
     assign level0_compact_owner_req = batch_mode_q ?
         (dedicated_conv_owner_hold ||
@@ -1632,7 +1635,7 @@ module v5_p24_production_pipeline #(
     assign level1_compact_owner_req = batch_mode_q ?
         ((active_command_is_transformer &&
           (!core_conv_compute_loan_control_q || core_transformer_private_linear_active ||
-           (ENABLE_DEDICATED_CONV_REPLAY != 0)) &&
+           (CONCURRENT_CONV_HP0 != 0)) &&
           (phase_oh_q[B_PP_FULLCHAIN_START] ||
            phase_oh_q[B_PP_FULLCHAIN_RUN] ||
            phase_oh_q[B_PP_BATCH_COMMAND_RETURN])) ||
@@ -1676,14 +1679,14 @@ module v5_p24_production_pipeline #(
     assign conv_service_request_valid = core_conv_request_valid &&
         (phase_oh_q[B_PP_FULLCHAIN_RUN] || core_conv_parallel_weight_active) &&
         level0_compact_grant &&
-        ((ENABLE_DEDICATED_CONV_REPLAY != 0) || !level1_owner_compact) &&
+        ((CONCURRENT_CONV_HP0 != 0) || !level1_owner_compact) &&
         !control_fault_active &&
         (!batch_mode_q || active_command_is_front ||
          core_conv_weight_access_active);
     assign core_conv_request_ready = conv_service_request_ready &&
         (phase_oh_q[B_PP_FULLCHAIN_RUN] || core_conv_parallel_weight_active) &&
         level0_compact_grant &&
-        ((ENABLE_DEDICATED_CONV_REPLAY != 0) || !level1_owner_compact) &&
+        ((CONCURRENT_CONV_HP0 != 0) || !level1_owner_compact) &&
         !control_fault_active &&
         (!batch_mode_q || active_command_is_front ||
          core_conv_weight_access_active);
@@ -1733,7 +1736,7 @@ module v5_p24_production_pipeline #(
                     (active_command_next_context_q ==
                      ~active_command_context_q) &&
                     (active_command_adopt_prestarted_q ==
-                     (active_command_image_index_q != 16'd0));
+                     ((ENABLE_INTER_IMAGE_PIPELINE != 0) && (active_command_image_index_q != 16'd0)));
             end
 
             BATCH_KIND_P4: begin
@@ -1792,7 +1795,7 @@ module v5_p24_production_pipeline #(
                       active_command_prestart_carried_q) &&
                     ((active_command_prestart_next_q ||
                       active_command_prestart_carried_q) ==
-                     active_command_has_next_image_q) &&
+                     ((ENABLE_INTER_IMAGE_PIPELINE != 0) && active_command_has_next_image_q)) &&
                     (!active_command_prestart_carried_q ||
                      ((ENABLE_EARLY_CONV_PRESTART != 0) &&
                       continuous_mode_q));
@@ -2205,21 +2208,22 @@ module v5_p24_production_pipeline #(
     wire pp_batch_start_done = batch_start_valid && batch_start_ready;
     wire pp_cmd_fire = batch_command_valid && batch_command_ready;
     wire pp_preload_start_done = preloader_start_valid && preloader_start_ready;
-    wire pp_conv_acq_done = level0_compact_grant &&
-        !level0_switch_pending &&
-        !level0_transaction_outstanding &&
-        !level1_owner_compact;
+    wire pp_conv_acq_done = (STATIC_SHARED_ARRAY != 0) ?
+        (level0_compact_grant && !level1_owner_compact) :
+        (level0_compact_grant && !level0_switch_pending &&
+         !level0_transaction_outstanding && !level1_owner_compact);
     wire pp_fc_start_done = core_start_valid && core_start_ready;
     wire pp_fc_run_legacy_done = (core_done_seen_q || core_done) &&
         (top1_captured_q || core_top1_fire) &&
         (top5_captured_q || core_top5_fire);
     wire pp_fc_run_done = batch_mode_q ? core_done_fire : pp_fc_run_legacy_done;
-    wire pp_tf_rel_done = !level1_owner_compact &&
-        !level1_switch_pending &&
-        !level1_transaction_outstanding;
-    wire pp_conv_rel_done = !level0_owner_compact &&
-        !level0_switch_pending &&
-        !level0_transaction_outstanding;
+    wire pp_tf_rel_done = ((STATIC_SHARED_ARRAY != 0) && core_conv_prestart_pending) ?
+        (!transformer_axi_arvalid &&
+         !(level1_arb_transaction_outstanding && !level1_arb_transaction_owner_loader) &&
+         !(level1_arb_issue_pending && !level1_arb_issue_owner_loader)) :
+        (!level1_owner_compact && !level1_switch_pending && !level1_transaction_outstanding);
+    wire pp_conv_rel_done = ((STATIC_SHARED_ARRAY != 0) && core_conv_prestart_pending) ? 1'b1 :
+        (!level0_owner_compact && !level0_switch_pending && !level0_transaction_outstanding);
     wire pp_result_done = !batch_mode_q && result_valid && result_ready;
 
     always_comb begin
@@ -2614,9 +2618,7 @@ module v5_p24_production_pipeline #(
                     end
 
                     phase_oh_q[B_PP_CONV_OWNER_RELEASE]: begin
-                        if (!level0_owner_compact &&
-                            !level0_switch_pending &&
-                            !level0_transaction_outstanding) begin
+                        if (pp_conv_rel_done) begin
                             if (batch_mode_q) begin
                                 if (batch_final_accounting)
                                     done_nonce_q <= run_nonce_q;
@@ -2678,9 +2680,10 @@ module v5_p24_production_pipeline #(
         .MAX_IMAGES(STREAM_MAX_CAMPAIGN_IMAGES),
         .TOP5_CLASS_W(10),
         .TOP5_SCORE_W(32),
-        .ENABLE_EARLY_LOAD_OVERLAP(1),
-        .ENABLE_EARLY_CONV_PRESTART(ENABLE_EARLY_CONV_PRESTART),
-        .P82_N2_COMPAT(1)
+        .ENABLE_EARLY_LOAD_OVERLAP(ENABLE_INTER_IMAGE_PIPELINE),
+        .ENABLE_EARLY_CONV_PRESTART(ENABLE_INTER_IMAGE_PIPELINE ? ENABLE_EARLY_CONV_PRESTART : 0),
+        .P82_N2_COMPAT(ENABLE_INTER_IMAGE_PIPELINE),
+        .ENABLE_INTER_IMAGE_PIPELINE(ENABLE_INTER_IMAGE_PIPELINE)
     ) u_batch_supervisor (
         .clk(clk), .rst_n(rst_n), .clear(internal_clear),
         .clear_ready(batch_clear_ready),
@@ -2843,8 +2846,8 @@ module v5_p24_production_pipeline #(
     );
 
     v5_p24_conv_compact_weight_axi_service #(
-        .ENABLE_WINOGRAD_F23(1),
-        .ENABLE_F23_EXACT_EXTENSION(1),
+        .ENABLE_WINOGRAD_F23(ENABLE_WINOGRAD_F23),
+        .ENABLE_F23_EXACT_EXTENSION(ENABLE_WINOGRAD_F23),
         .AXI_ADDR_W(AXI_ADDR_W), .MAX_BURST_BEATS(16),
         .MAX_OUTSTANDING_BURSTS(HP0_MAX_OUTSTANDING_BURSTS),
         .DW_TAPS_PER_PE(CONV_DW_TAPS_PER_PE)
@@ -2897,8 +2900,10 @@ module v5_p24_production_pipeline #(
         .ENABLE_TF_PRIVATE_LINEAR(1),
         .ATTENTION_LANES(ATTENTION_LANES),
         .TF_DW_TAPS_PER_PE(TF_DW_TAPS_PER_PE),
-        .ENABLE_WINOGRAD_F23(1),
-        .ENABLE_F23_EXACT_EXTENSION(1),
+        .ENABLE_WINOGRAD_F23(ENABLE_WINOGRAD_F23),
+        .ENABLE_F23_EXACT_EXTENSION(ENABLE_WINOGRAD_F23),
+        .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
+        .ENABLE_CONV_DUAL_POSITION(ENABLE_CONV_DUAL_POSITION),
         .AXI_ADDR_W(AXI_ADDR_W),
         .MAX_OUTSTANDING_BURSTS(HP0_MAX_OUTSTANDING_BURSTS),
         .SHARE_COMPUTE_FABRIC(SHARE_COMPUTE_FABRIC),
@@ -2937,7 +2942,7 @@ module v5_p24_production_pipeline #(
         .ENABLE_G4_VERSIONED_RESIDENT_TRANSITION(
             ENABLE_G4_VERSIONED_RESIDENT_TRANSITION),
         .ENABLE_PHASE_G4_DUAL_BUFFER(ENABLE_PHASE_G4_DUAL_BUFFER),
-        .ENABLE_LOAN_WEIGHT_PREFETCH(ENABLE_LOAN_WEIGHT_PREFETCH),
+        .ENABLE_LOAN_WEIGHT_PREFETCH((ENABLE_INTER_IMAGE_PIPELINE && (STATIC_SHARED_ARRAY == 0)) ? ENABLE_LOAN_WEIGHT_PREFETCH : 0),
         .ENABLE_G2_G4_COVERSIONED_SUPPORT(
             ENABLE_G2_G4_COVERSIONED_SUPPORT),
         .ENABLE_OP05_P24P8_E32(ENABLE_OP05_P24P8_E32)
@@ -2955,11 +2960,11 @@ module v5_p24_production_pipeline #(
         .diag_owner_invalid(diag_owner_invalid),
         .clear_ready(core_clear_ready),
         .start_valid(core_start_valid), .start_ready(core_start_ready),
-        .conv_prestart_valid(core_conv_prestart_valid),
+        .conv_prestart_valid((ENABLE_INTER_IMAGE_PIPELINE != 0) ? core_conv_prestart_valid : 1'b0),
         .conv_prestart_ready(core_conv_prestart_ready),
         .conv_prestart_pending(core_conv_prestart_pending),
         .conv_stem_input_released(core_conv_stem_input_released),
-        .inter_image_attention_loan_enable(continuous_mode_q),
+        .inter_image_attention_loan_enable(((ENABLE_INTER_IMAGE_PIPELINE != 0) && (STATIC_SHARED_ARRAY == 0)) ? continuous_mode_q : 1'b0),
         .conv_compute_loan_active(core_conv_compute_loan_active),
         .conv_parallel_weight_active(core_conv_parallel_weight_active),
         .transformer_private_linear_active(core_transformer_private_linear_active),
@@ -3086,7 +3091,7 @@ module v5_p24_production_pipeline #(
     );
 
     generate
-    if (ENABLE_DEDICATED_CONV_REPLAY != 0) begin : g_level0_burst
+    if (CONCURRENT_CONV_HP0 != 0) begin : g_level0_burst
         assign level0_owner_compact = level0_arb_transaction_outstanding ?
             !level0_arb_transaction_owner_loader :
             (level0_arb_issue_pending && !level0_arb_issue_owner_loader);
@@ -3468,7 +3473,7 @@ module v5_p24_production_pipeline #(
             // Burst mode permits a switch exactly at accepted RLAST, as at
             // level 1; it still forbids response-owner changes mid-burst.
             if ((level0_owner_compact != owner_prev_q[0]) &&
-                ((ENABLE_DEDICATED_CONV_REPLAY != 0) ?
+                ((CONCURRENT_CONV_HP0 != 0) ?
                  (level0_arb_transaction_outstanding && !level0_head_pop_prev_q) :
                  outstanding_prev_q[0]))
                 $fatal(1, "V5_P24_PRODUCTION_LEVEL0_SWITCH_IN_FLIGHT");
@@ -3512,7 +3517,7 @@ module v5_p24_production_pipeline #(
                  (batch_results_emitted_i[15:2] != 14'd0)))
                 $fatal(1, "V8_P24_PRODUCTION_LEGACY_ABI_COUNTER_OVERFLOW");
             if (core_conv_parallel_weight_active &&
-                ((ENABLE_DEDICATED_CONV_REPLAY == 0) || !batch_mode_q ||
+                ((CONCURRENT_CONV_HP0 == 0) || !batch_mode_q ||
                  !continuous_mode_q || !core_conv_prestart_pending ||
                  (core_conv_compute_loan_active &&
                   (ENABLE_PAIRED_CONV_BORROW == 0))))

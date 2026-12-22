@@ -66,7 +66,8 @@ module v5_p24_activation_replay_shell #(
         $clog2(MAX_POSITIONS * STORE_TILES),
     // Opt-in: the owner supplies a separate shared response READY.
     parameter integer ENABLE_SHARED_READY_PARTITION = 0,
-    parameter integer ENABLE_SHARED_REQUEST_PARTITION = 0
+    parameter integer ENABLE_SHARED_REQUEST_PARTITION = 0,
+    parameter integer STATIC_SHARED_ARRAY = 0
 )(
     input  logic clk,
     input  logic rst_n,
@@ -618,6 +619,7 @@ module v5_p24_activation_replay_shell #(
     assign support_mask_eligible =
         (ENABLE_EXACT_EVENT_SUPPORT != 0) &&
         !depthwise_q && !winograd_f23_q && !dual_position_mode &&
+        !((STATIC_SHARED_ARRAY != 0) && external_activation_source_q) &&
         (group_count_q >= (private_parallel_ctrl_q ?
                            GROUP_COUNT_W'(MIN_PRIVATE_EVENT_SUPPORT_GROUPS) :
                            GROUP_COUNT_W'(MIN_EVENT_SUPPORT_GROUPS))) &&
@@ -664,12 +666,23 @@ module v5_p24_activation_replay_shell #(
     wire shared_provider_req_valid = SHARED_REQUEST_PARTITION ?
         (shared_request_valid && !external_activation_source_q && !private_parallel_ctrl_q) :
         provider_req_valid;
-    assign external_activation_req_valid = shared_request_valid &&
-                                           external_activation_source_q;
-    assign external_activation_req_position = shared_request_position;
-    assign external_activation_req_group = shared_request_group;
+    wire ext_pair_mode = (STATIC_SHARED_ARRAY != 0) && private_parallel_ctrl_q && external_activation_source_q;
+    logic ext_pair_up_req_valid;
+    logic [POS_W-1:0] ext_pair_up_req_pos;
+    logic [GROUP_ADDR_W-1:0] ext_pair_up_req_grp;
+    logic ext_pair_up_rsp_ready;
+    logic ext_pair_ep_req_ready;
+    logic ext_pair_ep_rsp_valid;
+    logic [POS_W-1:0] ext_pair_ep_rsp_pos;
+    logic [GROUP_ADDR_W-1:0] ext_pair_ep_rsp_grp;
+    logic [383:0] ext_pair_ep_spikes;
+    logic [31:0] ext_pair_ep_lane_valid;
+    assign external_activation_req_valid = ext_pair_mode ? ext_pair_up_req_valid :
+                                           (shared_request_valid && external_activation_source_q);
+    assign external_activation_req_position = ext_pair_mode ? ext_pair_up_req_pos : shared_request_position;
+    assign external_activation_req_group = ext_pair_mode ? ext_pair_up_req_grp : shared_request_group;
     assign operator_activation_req_ready = external_activation_source_q ?
-        external_activation_req_ready : provider_req_ready;
+        (ext_pair_mode ? ext_pair_ep_req_ready : external_activation_req_ready) : provider_req_ready;
 
     // Quad responses already use private_parallel_rsp_ready directly.  The
     // shared frontends must not inherit that private fault/READY cone.  The
@@ -683,18 +696,18 @@ module v5_p24_activation_replay_shell #(
         shared_activation_rsp_ready_certificate : operator_activation_rsp_ready;
     assign provider_rsp_ready = shared_return_ready &&
                                 !external_activation_source_q;
-    assign external_activation_rsp_ready = shared_return_ready &&
-                                           external_activation_source_q;
+    assign external_activation_rsp_ready = ext_pair_mode ? ext_pair_up_rsp_ready :
+                                           (shared_return_ready && external_activation_source_q);
     assign operator_activation_rsp_valid = external_activation_source_q ?
-        external_activation_rsp_valid : provider_rsp_valid;
+        (ext_pair_mode ? ext_pair_ep_rsp_valid : external_activation_rsp_valid) : provider_rsp_valid;
     assign operator_activation_rsp_position = external_activation_source_q ?
-        external_activation_rsp_position : provider_rsp_position;
+        (ext_pair_mode ? ext_pair_ep_rsp_pos : external_activation_rsp_position) : provider_rsp_position;
     assign operator_activation_rsp_group = external_activation_source_q ?
-        external_activation_rsp_group : provider_rsp_group;
+        (ext_pair_mode ? ext_pair_ep_rsp_grp : external_activation_rsp_group) : provider_rsp_group;
     assign operator_activation_rsp_spike = external_activation_source_q ?
-        external_activation_rsp_spike : provider_shared_spike;
+        (ext_pair_mode ? ext_pair_ep_spikes[95:0] : external_activation_rsp_spike) : provider_shared_spike;
     assign operator_activation_rsp_lane_valid =
-        external_activation_source_q ? external_activation_rsp_lane_valid :
+        external_activation_source_q ? (ext_pair_mode ? ext_pair_ep_lane_valid : external_activation_rsp_lane_valid) :
                                        provider_shared_lane_valid;
     assign operator_activation_rsp_dw_spike = external_activation_source_q ?
         external_dw_spike_wide : provider_dw_spike;
@@ -709,7 +722,7 @@ module v5_p24_activation_replay_shell #(
     assign provider_physical_reads = provider_physical_reads_raw -
                                      provider_physical_reads_base_q;
 
-    wire dw9_mode = (TF_DW_TAPS_PER_PE == 9) && depthwise_q;
+    wire dw9_mode = (TF_DW_TAPS_PER_PE == 9) && depthwise_q && !((STATIC_SHARED_ARRAY != 0) && private_parallel_ctrl_q);
     logic dw9_cfg_ready,dw9_busy,dw9_fault,dw9_req_ready,dw9_rsp_valid;
     logic [POS_W-1:0] dw9_rsp_position;
     logic [GROUP_ADDR_W-1:0] dw9_rsp_group;
@@ -1048,34 +1061,165 @@ module v5_p24_activation_replay_shell #(
     wire quad_cfg_ready,quad_busy,quad_fault,quad_req_ready,quad_rsp_valid;
     wire [POS_W-1:0] quad_rsp_position;
     wire [GROUP_ADDR_W-1:0] quad_rsp_group;
+    wire [383:0] quad_spikes_w;
     wire [31:0] quad_lane_valid;
     wire [63:0] quad_accepted,quad_retired,quad_reads;
+    wire [CHANNEL_W-1:0] dw_end_ch_c = output_channel_base_q + CHANNEL_W'(active_pe_count_q) - CHANNEL_W'(1);
+    wire [GROUP_ADDR_W-1:0] quad_eff_group_count_c =
+        ((STATIC_SHARED_ARRAY != 0) && depthwise_q) ?
+        GROUP_ADDR_W'(3) :
+        GROUP_ADDR_W'(group_count_q);
     generate if(((PRIVATE_SPATIAL_LANES>=1 && PRIVATE_SPATIAL_LANES<=3) || PRIVATE_SPATIAL_LANES==4) && USE_EXTERNAL_COMPUTE!=0)begin:g_quad_provider
-        v8_zcu102_linear_activation_provider #(.SPATIAL_LANES(PRIVATE_SPATIAL_LANES),.POS_W(POS_W),.GROUP_W(GROUP_ADDR_W),.CHANNEL_W(CHANNEL_W)) provider(
+        v8_zcu102_linear_activation_provider #(
+            .SPATIAL_LANES(PRIVATE_SPATIAL_LANES),.POS_W(POS_W),.GROUP_W(GROUP_ADDR_W),
+            .CHANNEL_W(CHANNEL_W),.STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY)
+        ) provider(
             .clk(clk),.rst_n(rst_n),.clear(provider_clear_q),
             .wr_valid(activation_wr_valid&&activation_wr_ready),.write_epoch(activation_write_epoch),
             .active_epoch(activation_active_epoch),.active_valid(activation_active_valid),
             .wr_position(activation_wr_position),.wr_tile(5'(activation_wr_tile)),
             .wr_valid_lanes(activation_wr_valid_lanes),.wr_data(activation_wr_data),
             .cfg_valid(provider_cfg_valid&&private_parallel_ctrl_q),.cfg_channels(CHANNEL_W'(in_channels_q)),
-            .cfg_group_count(GROUP_ADDR_W'(group_count_q)),
+            .cfg_group_count(quad_eff_group_count_c),
             .cfg_single_position(position_count_q==1),
+            .cfg_spatial_3x3(!linear_mode_q && !depthwise_q && (kernel_size_q == 2'd3)),
+            .cfg_dw_3x3(depthwise_q),
+            .cfg_dw_blk0(5'(output_channel_base_q/24)),
             .cfg_ready(quad_cfg_ready),.busy(quad_busy),.fault(quad_fault),
             .req_valid(provider_req_valid&&private_parallel_ctrl_q),.req_ready(quad_req_ready),
             .req_position(provider_req_position),.req_group(provider_req_group),
-            .rsp_valid(quad_rsp_valid),.rsp_ready((ENABLE_PRIVATE_READY_CERTIFICATE!=0 ? private_parallel_rsp_ready : provider_rsp_ready)&&private_parallel_ctrl_q),
+            .rsp_valid(quad_rsp_valid),.rsp_ready((ENABLE_PRIVATE_READY_CERTIFICATE!=0 ? private_parallel_rsp_ready : provider_rsp_ready)&&private_parallel_ctrl_q&&!external_activation_source_q),
             .rsp_position(quad_rsp_position),.rsp_group(quad_rsp_group),
-            .rsp_spikes(private_parallel_spikes),.rsp_lane_valid(quad_lane_valid),
+            .rsp_spikes(quad_spikes_w),.rsp_lane_valid(quad_lane_valid),
             .accepted_requests(quad_accepted),.retired_responses(quad_retired),.physical_reads(quad_reads));
     end else begin:g_no_quad_provider
         assign quad_cfg_ready=0;assign quad_busy=0;assign quad_fault=0;assign quad_req_ready=0;assign quad_rsp_valid=0;
-        assign quad_rsp_position='0;assign quad_rsp_group='0;assign private_parallel_spikes='0;assign quad_lane_valid='0;
+        assign quad_rsp_position='0;assign quad_rsp_group='0;assign quad_spikes_w='0;assign quad_lane_valid='0;
         assign quad_accepted='0;assign quad_retired='0;assign quad_reads='0;
     end endgenerate
+    // Strict position-major single-port 96b -> dual-position 192b pair-packing adapter
+    // for external sources (P0 stage3_provider, P4/5/6 p3_context_store) under STATIC_SHARED_ARRAY=1.
+    // Preserves 100% strict (pos=0,g=0..G-1),(pos=1,g=0..G-1),... order at exact single-port II=2.
+    generate if (STATIC_SHARED_ARRAY != 0) begin : g_ext_pair_adapter
+        logic ep_active_q, up_req_done_q;
+        logic [POS_W-1:0] up_pos_q;
+        logic [GROUP_ADDR_W-1:0] up_grp_q, ep_groups_q;
+        logic [POS_W-1:0] ep_pos_count_q;
+        logic [4:0] ep_req_credits_q;
+        logic [1:0] even_bank_reserved_q;
+        // A single asynchronous read / synchronous write port suffices.
+        // The odd response reads the word written by the matching even one.
+        (* ram_style="distributed" *) logic [95:0] even_buf [0:127];
+        wire [6:0] even_addr = {external_activation_rsp_position[1],
+                                6'(external_activation_rsp_group)};
+        logic [POS_W-1:0] pf_pos [0:7];
+        logic [GROUP_ADDR_W-1:0] pf_grp [0:7];
+        logic [191:0] pf_spike [0:7];
+        logic [31:0] pf_mask [0:7];
+        logic [2:0] pf_wr_q, pf_rd_q;
+        logic [3:0] pf_cnt_q;
+        wire ep_rsp_ready_w = (ENABLE_PRIVATE_READY_CERTIFICATE!=0 ? private_parallel_rsp_ready : operator_activation_rsp_ready) && ext_pair_mode;
+        wire ep_req_fire_w = ext_pair_mode && operator_activation_req_valid && ext_pair_ep_req_ready;
+        wire ep_rsp_fire_w = ext_pair_ep_rsp_valid && ep_rsp_ready_w;
+        wire up_bank_sel = up_pos_q[1];
+        wire up_req_can_issue = ep_active_q && !up_req_done_q &&
+            ((up_pos_q[0] == 1'b0) ? !even_bank_reserved_q[up_bank_sel] : 1'b1);
+        assign ext_pair_up_req_valid = ext_pair_mode && up_req_can_issue;
+        assign ext_pair_up_req_pos = up_pos_q;
+        assign ext_pair_up_req_grp = up_grp_q;
+        wire up_req_fire_w = ext_pair_up_req_valid && external_activation_req_ready;
+        wire up_rsp_is_odd = external_activation_rsp_position[0];
+        assign ext_pair_up_rsp_ready = ext_pair_mode && ep_active_q && (!up_rsp_is_odd || (pf_cnt_q < 4'd8));
+        wire up_rsp_fire_w = ext_pair_mode && external_activation_rsp_valid && ext_pair_up_rsp_ready;
+        wire pf_push_w = up_rsp_fire_w && up_rsp_is_odd;
+        // Payload is invalid until its even beat is accepted. The token
+        // state below owns clear/start, avoiding a broadcast write reset.
+        always_ff @(posedge clk)
+            if (up_rsp_fire_w && !up_rsp_is_odd)
+                even_buf[even_addr] <= external_activation_rsp_spike;
+`ifdef V5_SIM_ASSERTS
+        always_ff @(posedge clk) if (rst_n && !provider_clear_q && up_rsp_fire_w) begin
+            if (external_activation_rsp_group >= 36 ||
+                (operator_start_valid && operator_start_ready))
+                $fatal(1,"PAIR_BANK_RESPONSE_OUT_OF_SEQUENCE");
+        end
+`endif
+        assign ext_pair_ep_req_ready = ext_pair_mode && ep_active_q && (ep_req_credits_q < 5'd16);
+        assign ext_pair_ep_rsp_valid = ext_pair_mode && ep_active_q && (pf_cnt_q != 4'd0) && (ep_req_credits_q != 5'd0);
+        assign ext_pair_ep_rsp_pos = pf_pos[pf_rd_q];
+        assign ext_pair_ep_rsp_grp = pf_grp[pf_rd_q];
+        assign ext_pair_ep_spikes = {192'd0, pf_spike[pf_rd_q]};
+        assign ext_pair_ep_lane_valid = pf_mask[pf_rd_q];
+        always_ff @(posedge clk) begin
+            if (!rst_n || provider_clear_q) begin
+                ep_active_q <= 1'b0; up_req_done_q <= 1'b0;
+                up_pos_q <= '0; up_grp_q <= '0; ep_groups_q <= '0; ep_pos_count_q <= '0;
+                ep_req_credits_q <= '0; even_bank_reserved_q <= 2'b00;
+                pf_wr_q <= '0; pf_rd_q <= '0; pf_cnt_q <= '0;
+            end else if (operator_start_valid && operator_start_ready && ext_pair_mode) begin
+                ep_active_q <= 1'b1; up_req_done_q <= 1'b0;
+                up_pos_q <= '0; up_grp_q <= '0;
+                ep_groups_q <= GROUP_ADDR_W'(group_count_q);
+                ep_pos_count_q <= POS_W'(position_count_q);
+                ep_req_credits_q <= '0; even_bank_reserved_q <= 2'b00;
+                pf_wr_q <= '0; pf_rd_q <= '0; pf_cnt_q <= '0;
+            end else if (ep_active_q) begin
+                if (up_req_fire_w) begin
+                    if (up_grp_q == ep_groups_q - 1'b1) begin
+                        up_grp_q <= '0;
+                        if (up_pos_q[0] == 1'b0) even_bank_reserved_q[up_bank_sel] <= 1'b1;
+                        if (up_pos_q == ep_pos_count_q - 1'b1) up_req_done_q <= 1'b1;
+                        else up_pos_q <= up_pos_q + 1'b1;
+                    end else begin
+                        up_grp_q <= up_grp_q + 1'b1;
+                    end
+                end
+                if (up_rsp_fire_w) begin
+                    if (up_rsp_is_odd) begin
+                        pf_pos[pf_wr_q] <= {external_activation_rsp_position[POS_W-1:1], 1'b0};
+                        pf_grp[pf_wr_q] <= external_activation_rsp_group;
+                        pf_spike[pf_wr_q] <= {external_activation_rsp_spike, even_buf[even_addr]};
+                        pf_mask[pf_wr_q] <= external_activation_rsp_lane_valid;
+                        pf_wr_q <= pf_wr_q + 3'd1;
+                        if (external_activation_rsp_group == ep_groups_q - 1'b1)
+                            even_bank_reserved_q[external_activation_rsp_position[1]] <= 1'b0;
+                    end
+                end
+                if (ep_rsp_fire_w) begin
+                    pf_rd_q <= pf_rd_q + 3'd1;
+                    if ((ext_pair_ep_rsp_pos == (ep_pos_count_q - POS_W'(2))) &&
+                        (ext_pair_ep_rsp_grp == ep_groups_q - 1'b1))
+                        ep_active_q <= 1'b0;
+                end
+                case ({pf_push_w, ep_rsp_fire_w})
+                    2'b10: pf_cnt_q <= pf_cnt_q + 4'd1;
+                    2'b01: pf_cnt_q <= pf_cnt_q - 4'd1;
+                    default: ;
+                endcase
+                case ({ep_req_fire_w, ep_rsp_fire_w})
+                    2'b10: ep_req_credits_q <= ep_req_credits_q + 5'd1;
+                    2'b01: ep_req_credits_q <= ep_req_credits_q - 5'd1;
+                    default: ;
+                endcase
+            end
+        end
+    end else begin : g_no_ext_pair_adapter
+        assign ext_pair_up_req_valid = 1'b0;
+        assign ext_pair_up_req_pos = '0;
+        assign ext_pair_up_req_grp = '0;
+        assign ext_pair_up_rsp_ready = 1'b0;
+        assign ext_pair_ep_req_ready = 1'b0;
+        assign ext_pair_ep_rsp_valid = 1'b0;
+        assign ext_pair_ep_rsp_pos = '0;
+        assign ext_pair_ep_rsp_grp = '0;
+        assign ext_pair_ep_spikes = '0;
+        assign ext_pair_ep_lane_valid = '0;
+    end endgenerate
+    assign private_parallel_spikes = ext_pair_mode ? ext_pair_ep_spikes : quad_spikes_w;
     // A captured resident-linear owner has a dedicated ready path.
     // Legacy descriptor decode and the shared-fabric request FIFO cannot
     // enter its private outstanding-counter clock enable.
-    assign private_parallel_req_ready = private_parallel_ctrl_q && quad_req_ready;
+    assign private_parallel_req_ready = private_parallel_ctrl_q && (external_activation_source_q ? ext_pair_ep_req_ready : quad_req_ready);
     assign provider_cfg_ready = private_parallel_ctrl_q ? quad_cfg_ready : dw9_mode ? dw9_cfg_ready : winograd_f23_q ? f23_provider_cfg_ready : legacy_provider_cfg_ready;
     assign provider_busy = private_parallel_ctrl_q ? quad_busy : dw9_mode ? dw9_busy : winograd_f23_q ? f23_provider_busy : legacy_provider_busy;
     assign provider_fault = private_parallel_ctrl_q ? quad_fault : dw9_mode ? dw9_fault : winograd_f23_q ? f23_provider_fault : legacy_provider_fault;
@@ -1654,7 +1798,7 @@ module v5_p24_activation_replay_shell #(
                 ((|external_compute_activation_req_group[
                     EXTERNAL_GROUP_W-1:GROUP_ADDR_W]) ||
                  (external_compute_activation_req_group >=
-                    EXTERNAL_GROUP_W'(group_count_q))))
+                    EXTERNAL_GROUP_W'(((STATIC_SHARED_ARRAY != 0) && private_parallel_ctrl_q && depthwise_q) ? quad_eff_group_count_c : group_count_q))))
                 $fatal(1,
                     "P24_EXTERNAL_COMPUTE_GROUP_NARROWING_OVERFLOW");
             if (done && (fault || busy))

@@ -63,7 +63,7 @@
 #define SPK_REG_TF_SUPPORT_SCOPE   0x22C
 #define SPK_REG_TF_SUPPORT_ACTIVE  0x230
 
-/* Streaming Ring-Buffer Campaign extension (r10s+, 0x240..0x258) */
+/* Streaming Ring-Buffer Campaign extension (0x240..0x258) */
 #define SPK_REG_STREAM_MAGIC            0x240
 #define SPK_REG_STREAM_CONFIG           0x244
 #define SPK_REG_STREAM_WRITE_SEQ        0x248

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command launcher for ZCU102 r10s (300.000 MHz) SD-card image-storage inference.
+"""One-command launcher for ZCU102 E-SpikeFormer (300.000 MHz) SD-card image-storage inference.
 
 Usage examples:
   python run_sd.py                               # Full 50,000-image (5,000 x 10) SD-card inference + INA226 PL7 power report
@@ -18,7 +18,7 @@ sys.path.insert(0, str(BOARD_DIR))
 if not any(a in sys.argv[1:] for a in ("--best", "--version", "--bit", "--latest")):
     sys.argv.insert(1, "--best")
 if not any(a in sys.argv[1:] for a in ("--eth", "--sd", "--transport")):
-    sys.argv.insert(2, "--sd")
+    sys.argv.append("--sd")
 
 from deploy_and_run_r6_full50k import main  # noqa: E402
 

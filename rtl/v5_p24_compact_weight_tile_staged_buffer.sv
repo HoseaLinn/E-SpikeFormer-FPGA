@@ -415,7 +415,7 @@ module v5_p24_compact_active_row_bram #(
     end
 
     generate
-        if(MAX_GROUPS==128 && WEIGHT_W==320) begin : g_native36
+        if((MAX_GROUPS==128 || MAX_GROUPS==72) && WEIGHT_W==320) begin : g_native36
             wire [319:0] packed_read;
             for(genvar n=0;n<9;n=n+1) begin : g_slice
                 localparam integer W=(n==8)?32:36;
@@ -675,7 +675,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
         ENABLE_ADAPTIVE_RESIDENCY!=0 && MAX_GROUPS==48 && PE_COUNT==24 &&
         WEIGHT_W==320 && ((ACTIVE_BRAM_ROWS_PER_CLUSTER==2 && ACTIVE_EXTRA_BRAM_CLUSTERS==2) ||
         (ACTIVE_BRAM_ROWS_PER_CLUSTER==6 && ACTIVE_EXTRA_BRAM_CLUSTERS==0)));
-    localparam integer NATIVE_PINGPONG=(ENABLE_BPC_STAGE!=0 && MAX_GROUPS==128 && PE_COUNT==24 &&
+    localparam integer NATIVE_PINGPONG=(ENABLE_BPC_STAGE!=0 && (MAX_GROUPS==128 || MAX_GROUPS==72) && PE_COUNT==24 &&
         WEIGHT_W==320 && ((ACTIVE_BRAM_ROWS_PER_CLUSTER==4 && ACTIVE_EXTRA_BRAM_CLUSTERS==2) ||
         (ACTIVE_BRAM_ROWS_PER_CLUSTER==6 && ACTIVE_EXTRA_BRAM_CLUSTERS==0))) ||
         (ENABLE_NATIVE48_PINGPONG!=0 && NATIVE48_GEOMETRY);
@@ -1081,7 +1081,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
                 // no active row in this configuration. Never instantiate a
                 // zero-depth RAM or permit its unused data to become visible.
                 assign cluster_copy_data[bank]='0;
-            end else if((ENABLE_BPC_STAGE!=0 && MAX_GROUPS==128 && WEIGHT_W==320) ||
+            end else if((ENABLE_BPC_STAGE!=0 && (MAX_GROUPS==128 || MAX_GROUPS==72) && WEIGHT_W==320) ||
                (ENABLE_NATIVE48_PINGPONG!=0 && NATIVE48_GEOMETRY)) begin : g_native36
                 (* keep = "true", equivalent_register_removal = "no", max_fanout = 9, shreg_extract = "no" *)
                 logic bank_copy_active_q;
@@ -1294,7 +1294,10 @@ module v5_p24_compact_weight_tile_staged_buffer #(
                     logic direct_ram_rd_en_q;
                     always_ff @(posedge clk) begin
                         direct_ram_rd_en_q <= replay_accept_local && active_pe_mask_q[PE_INDEX];
-                        if (replay_accept_local && active_pe_mask_q[PE_INDEX])
+                        // The address is only consumed under direct_ram_rd_en_q.
+                        // Keep inactive rows quiet without distributing the late
+                        // accept pulse to seven address bits per row.
+                        if (active_pe_mask_q[PE_INDEX])
                             direct_read_group_q<=7'(replay_req_group);
                     end
                     v5_p24_compact_pingpong_row u_active_row (

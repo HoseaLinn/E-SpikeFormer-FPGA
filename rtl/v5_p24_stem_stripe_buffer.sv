@@ -524,6 +524,25 @@ module v5_p24_stem_stripe_buffer #(
     assign spike_ram_rd_en = phase_spill_rd_req_fire || spike_req_fire;
     assign spike_ram_rd_addr = phase_active ?
         phase_spill_rd_req_position : spike_req_address;
+    // The Q6 BRAM output register is payload only. Keep reset and frame
+    // clear on the valid tokens, off REGCEB. Each accepted read overwrites
+    // the payload before it can be observed. Do not overwrite during stalls.
+    always_ff @(posedge clk) begin
+        if (phase_temp_rd_pending_q && phase_temp_response_slot_ready)
+            phase_temp_rsp_q6_q <= q6_valid_lane_vector;
+        if (identity_rd_pending_q && (!identity_rsp_valid_q || identity_rd_rsp_ready))
+            identity_rsp_q6_q <= {128'd0, q6_valid_lane_vector};
+    end
+`ifdef V5_SIM_ASSERTS
+    assert property (@(posedge clk) disable iff (!rst_n || clear || frame_begin_fire)
+        identity_rd_rsp_valid && !identity_rd_rsp_ready |=>
+           identity_rd_rsp_valid && $stable(identity_rsp_q6_q))
+        else $fatal(1,"Q6_IDENTITY_STALL");
+    assert property (@(posedge clk) disable iff (!rst_n || clear || phase_fault_q || !phase_active)
+        phase_temp_rd_rsp_valid && !phase_temp_rd_rsp_ready |=>
+            phase_temp_rd_rsp_valid && $stable(phase_temp_rsp_q6_q))
+        else $fatal(1,"Q6_TEMP_STALL");
+`endif
     assign q6_ram_rd_en = phase_temp_rd_req_fire || identity_req_fire;
     // phase_active is layer-stable.  Address selection therefore never
     // depends on response ready or same-cycle command admission.
@@ -624,7 +643,6 @@ module v5_p24_stem_stripe_buffer #(
             phase_temp_pending_position_q <= '0;
             phase_temp_rsp_valid_q <= 1'b0;
             phase_temp_rsp_position_q <= '0;
-            phase_temp_rsp_q6_q <= '0;
             phase_temp_cmd_wr_ptr_q <= 1'b0;
             phase_temp_cmd_rd_ptr_q <= 1'b0;
             phase_temp_cmd_count_q <= '0;
@@ -740,7 +758,6 @@ module v5_p24_stem_stripe_buffer #(
                     if (phase_temp_rd_pending_q) begin
                         phase_temp_rsp_position_q <=
                             phase_temp_pending_position_q;
-                        phase_temp_rsp_q6_q <= q6_valid_lane_vector;
                     end
                 end
                 if (!phase_temp_rd_pending_q ||
@@ -932,14 +949,12 @@ module v5_p24_stem_stripe_buffer #(
             identity_rsp_valid_q <= 1'b0;
             identity_pending_position_q <= '0;
             identity_rsp_position_q <= '0;
-            identity_rsp_q6_q <= '0;
         end else begin
             if (!identity_rsp_valid_q || identity_rd_rsp_ready) begin
                 identity_rsp_valid_q <= identity_rd_pending_q;
                 if (identity_rd_pending_q) begin
                     identity_rsp_position_q <=
                         identity_pending_position_q;
-                    identity_rsp_q6_q <= {128'd0, q6_valid_lane_vector};
                 end
             end
             if (identity_pipeline_ready) begin

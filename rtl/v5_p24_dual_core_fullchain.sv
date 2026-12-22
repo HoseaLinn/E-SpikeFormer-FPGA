@@ -67,7 +67,9 @@ module v5_p24_dual_core_fullchain #(
     parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0,
     parameter bit ENABLE_R7_POSTPROCESS_HOLD = 1'b0,
     parameter integer ENABLE_R9_DSP_PAIR = 0,
-    parameter integer ENABLE_R8_ZERO_HOLD = 0
+    parameter integer ENABLE_R8_ZERO_HOLD = 0,
+    parameter integer STATIC_SHARED_ARRAY = 1,
+    parameter integer ENABLE_CONV_DUAL_POSITION = 1
 )(
     input  logic clk,
     input  logic rst_n,
@@ -638,9 +640,10 @@ module v5_p24_dual_core_fullchain #(
     assign runtime_p3_source_selected =
         command_p3_source_q[command_context_q];
     assign runtime_resident_consumer_count = command_pair_q ? 2'd2 : 2'd1;
+    logic static_c0_ready_for_start;
     assign conv_prestart_eligible = (SHARE_COMPUTE_FABRIC != 0) && rst_n &&
         !clear && !clear_commit_q && !conv_prestart_active_q &&
-        !conv_core_fault;
+        !conv_core_fault && ((STATIC_SHARED_ARRAY == 0) || static_c0_ready_for_start);
     assign conv_prestart_ready = conv_prestart_eligible &&
                                  conv_core_start_ready;
     assign conv_prestart_offer = conv_prestart_eligible &&
@@ -652,13 +655,13 @@ module v5_p24_dual_core_fullchain #(
     // owner's sticky completion ledger. Stop requesting DDR after completion;
     // no shared-fabric loan, checkpoint recall, or forced clear is involved.
     always_ff @(posedge clk) begin
-        if (!rst_n || clear_fire || conv_prestart_fire)
+        if (!rst_n || clear_fire || conv_prestart_fire || ((STATIC_SHARED_ARRAY != 0) && conv_done))
             parallel_conv_done_q <= 1'b0;
         else if (conv_prestart_active_q && conv_core_done)
             parallel_conv_done_q <= 1'b1;
     end
     assign conv_parallel_weight_active =
-        (ENABLE_DEDICATED_CONV_REPLAY != 0) && conv_prestart_active_q &&
+        ((ENABLE_DEDICATED_CONV_REPLAY != 0) || (STATIC_SHARED_ARRAY != 0)) && conv_prestart_active_q &&
         !parallel_conv_done_q && !clear && !clear_commit_q;
 
     // VALID describes an offered start, independently of the child's READY.
@@ -693,6 +696,7 @@ module v5_p24_dual_core_fullchain #(
     // Registered owner fault cuts are used here instead of rebuilding a raw
     // core/fabric fault cone into owner control.
     wire loan_opportunity_env_ok =
+        (STATIC_SHARED_ARRAY == 0) &&
         ((ENABLE_DEDICATED_CONV_REPLAY == 0) || ENABLE_PAIRED_CONV_BORROW) &&
         inter_image_attention_loan_enable && conv_prestart_active_q &&
         !parallel_conv_done_q &&
@@ -1023,8 +1027,12 @@ module v5_p24_dual_core_fullchain #(
             initial $display(
                 "V5_P24_DUAL_FULLCHAIN_COMPUTE_ELAB kind=shared_p24 path=%m staged=1 operator=1 cluster=4 internal=0");
 `endif
-            v5_p24_dual_compute_owner_supervisor u_compute_owner (
+            v5_p24_dual_compute_owner_supervisor #(
+                .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY)
+            ) u_compute_owner (
                 .clk(clk), .rst_n(rst_n), .clear(clear_commit_owner_q),
+                .conv_prestart_fire_in(conv_prestart_fire),
+                .static_c0_ready_for_start(static_c0_ready_for_start),
                 .conv_supervisor_start_valid(conv_start_valid),
                 .conv_supervisor_start_ready(conv_start_ready),
                 .conv_supervisor_done(conv_done),
@@ -1089,8 +1097,9 @@ module v5_p24_dual_core_fullchain #(
                 .CLIENT1_ONLY(ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW),
                 .USE_ALL_ACTIVE_BRAM(1), // R9h: all 24 shared active rows in BRAM (was 18 BRAM + 6 LUTRAM)
                 .DISABLE_WINOGRAD_DATAPATH(ENABLE_DEDICATED_TF_DIRECT_ONLY && !ENABLE_PAIRED_CONV_BORROW),
-                .ENABLE_DUAL_POSITION((ENABLE_TF_PRIVATE_LINEAR == 0) ||
-                                      (!ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW)),
+                .ENABLE_DUAL_POSITION((ENABLE_CONV_DUAL_POSITION != 0) &&
+                                      ((ENABLE_TF_PRIVATE_LINEAR == 0) ||
+                                       (!ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW))),
         .ENABLE_WINOGRAD_F23(ENABLE_WINOGRAD_F23),
         .ENABLE_F23_EXACT_EXTENSION(ENABLE_F23_EXACT_EXTENSION),
                 .PE_COUNT(24), .LANES(32), .BW_W(10),
@@ -1112,6 +1121,7 @@ module v5_p24_dual_core_fullchain #(
                 .POS_W(14), .CLIENT1_POS_W(8)
             ) u_shared_compute_fabric (
                 .clk(clk), .rst_n(rst_n), .clear(clear_commit_shared_q),
+                .clear_next(clear_accept),
                 .c0_acquire_valid(c0_acquire_valid),
                 .c0_acquire_ready(c0_acquire_ready),
                 .c0_grant(c0_grant),
@@ -1180,70 +1190,69 @@ module v5_p24_dual_core_fullchain #(
                 .c0_result_pe_mask(c0_result_pe_mask),
                 .c0_result_acc(c0_result_acc),
 
-                .c1_acquire_valid(c1_acquire_valid),
+                // Static mode removes both directions of the old C1 datapath.
+                // Keep endpoint fault monitoring and the optional dynamic mode.
+                .c1_acquire_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_acquire_valid),
                 .c1_acquire_ready(c1_acquire_ready),
                 .c1_grant(c1_grant),
-                .c1_release_valid(c1_release_valid),
+                .c1_release_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_release_valid),
                 .c1_release_ready(c1_release_ready),
-                .c1_quiescent(transformer_core_quiescent),
+                .c1_quiescent((STATIC_SHARED_ARRAY != 0) ? 1'b1 : transformer_core_quiescent),
                 // Deliberately use the endpoint-only fault return.  The
                 // ordinary Transformer fault includes fabric fault feedback
                 // and would form a combinational self-fault loop here.
-                .c1_endpoint_fault(transformer_endpoint_fault),
-                .c1_stage_begin_valid(c1_stage_begin_valid),
+                .c1_endpoint_fault((STATIC_SHARED_ARRAY != 0) ? 1'b0 : transformer_endpoint_fault),
+                .c1_stage_begin_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_begin_valid),
                 .c1_stage_begin_ready(c1_stage_begin_ready),
-                .c1_stage_begin_group_count({1'b0, c1_stage_begin_group_count}),
-                .c1_stage_begin_output_count(c1_stage_begin_output_count),
-                .c1_stage_begin_tile_tag(c1_stage_begin_tile_tag),
-                .c1_stage_weight_valid(c1_stage_weight_valid),
+                .c1_stage_begin_group_count((STATIC_SHARED_ARRAY != 0) ? '0 : {1'b0, c1_stage_begin_group_count}),
+                .c1_stage_begin_output_count((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_begin_output_count),
+                .c1_stage_begin_tile_tag((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_begin_tile_tag),
+                .c1_stage_weight_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_weight_valid),
                 .c1_stage_weight_ready(c1_stage_weight_ready),
-                .c1_stage_weight_data(c1_stage_weight_data),
-                .c1_stage_weight_last(c1_stage_weight_last),
-                .c1_stage_bias_valid(c1_stage_bias_valid),
+                .c1_stage_weight_data((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_weight_data),
+                .c1_stage_weight_last((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_weight_last),
+                .c1_stage_bias_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_bias_valid),
                 .c1_stage_bias_ready(c1_stage_bias_ready),
-                .c1_stage_bias_data(c1_stage_bias_data),
-                .c1_stage_bias_last(c1_stage_bias_last),
+                .c1_stage_bias_data((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_bias_data),
+                .c1_stage_bias_last((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_bias_last),
                 .c1_stage_done(c1_stage_done),
                 .c1_stage_active(c1_stage_active),
                 .c1_staged_ready(c1_staged_ready),
-                .c1_activate_valid(c1_activate_valid),
+                .c1_activate_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activate_valid),
                 .c1_activate_ready(c1_activate_ready),
                 .c1_copy_active(c1_copy_active),
                 .c1_copy_done(c1_copy_done),
-                .c1_start_valid(c1_operator_start_valid),
+                .c1_start_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_operator_start_valid),
                 .c1_start_ready(c1_operator_start_ready),
-                .c1_cfg_position_count(c1_cfg_position_count),
-                .c1_cfg_group_count({1'b0, c1_cfg_group_count}),
-                .c1_cfg_depthwise(c1_cfg_depthwise),
-                .c1_cfg_dual_position(c1_cfg_dual_position),
-                .c1_cfg_winograd_f23(c1_cfg_winograd_f23),
-                .c1_cfg_output_base(c1_cfg_output_base),
-                .c1_cfg_tile_tag(c1_cfg_tile_tag),
+                .c1_cfg_position_count((STATIC_SHARED_ARRAY != 0) ? '0 : c1_cfg_position_count),
+                .c1_cfg_group_count((STATIC_SHARED_ARRAY != 0) ? '0 : {1'b0, c1_cfg_group_count}),
+                .c1_cfg_depthwise((STATIC_SHARED_ARRAY != 0) ? '0 : c1_cfg_depthwise),
+                .c1_cfg_dual_position((STATIC_SHARED_ARRAY != 0) ? '0 : c1_cfg_dual_position),
+                .c1_cfg_winograd_f23((STATIC_SHARED_ARRAY != 0) ? '0 : c1_cfg_winograd_f23),
+                .c1_cfg_output_base((STATIC_SHARED_ARRAY != 0) ? '0 : c1_cfg_output_base),
+                .c1_cfg_tile_tag((STATIC_SHARED_ARRAY != 0) ? '0 : c1_cfg_tile_tag),
                 .c1_busy(c1_operator_busy), .c1_done(c1_operator_done),
-                .c1_group_mask_valid(c1_group_mask_valid),
+                .c1_group_mask_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_group_mask_valid),
                 .c1_group_mask_ready(c1_group_mask_ready),
-                .c1_group_mask_position(c1_group_mask_position),
-                .c1_group_mask_bits({{(ENABLE_WINOGRAD_F23 ? 80 : 36){1'b0}}, c1_group_mask_bits}),
+                .c1_group_mask_position((STATIC_SHARED_ARRAY != 0) ? '0 : c1_group_mask_position),
+                .c1_group_mask_bits((STATIC_SHARED_ARRAY != 0) ? '0 : {{(ENABLE_WINOGRAD_F23 ? 80 : 36){1'b0}}, c1_group_mask_bits}),
                 .c1_activation_req_valid(c1_activation_req_valid),
-                .c1_activation_req_ready(c1_activation_req_ready),
+                .c1_activation_req_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_req_ready),
                 .c1_activation_req_position(c1_activation_req_position),
                 .c1_activation_req_group(c1_activation_req_group),
-                .c1_activation_rsp_valid(c1_activation_rsp_valid),
+                .c1_activation_rsp_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_valid),
                 .c1_activation_rsp_ready(c1_activation_rsp_ready),
-                .c1_activation_rsp_position(c1_activation_rsp_position),
-                .c1_activation_rsp_group(c1_activation_rsp_group),
-                .c1_activation_rsp_spike(c1_activation_rsp_spike),
-                .c1_activation_rsp_winograd_spike(c1_activation_rsp_winograd_spike),
-                .c1_activation_rsp_winograd_component(c1_activation_rsp_winograd_component),
-                .c1_activation_rsp_lane_valid(
-                    c1_activation_rsp_lane_valid),
-                .c1_activation_rsp_dw_spike(
-                    c1_fabric_activation_rsp_dw_spike),
-                .c1_activation_rsp_pe_lane_valid(
-                    c1_activation_rsp_pe_lane_valid),
+                .c1_activation_rsp_position((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_position),
+                .c1_activation_rsp_group((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_group),
+                .c1_activation_rsp_spike((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_spike),
+                .c1_activation_rsp_winograd_spike((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_winograd_spike),
+                .c1_activation_rsp_winograd_component((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_winograd_component),
+                .c1_activation_rsp_lane_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_lane_valid),
+                .c1_activation_rsp_dw_spike((STATIC_SHARED_ARRAY != 0) ? '0 : c1_fabric_activation_rsp_dw_spike),
+                .c1_activation_rsp_pe_lane_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_pe_lane_valid),
                 .c1_result_valid(c1_result_valid),
                 .c1_result_follow_valid(c1_result_follow_valid),
-                .c1_result_ready(c1_result_ready),
+                .c1_result_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_ready),
                 .c1_result_position(c1_result_position),
                 .c1_result_output_base(c1_result_output_base),
                 .c1_result_tile_tag(c1_result_tile_tag),
@@ -1269,7 +1278,8 @@ module v5_p24_dual_core_fullchain #(
     v5_p24_conv_stage12_chain #(
         .ENABLE_R7_COARSE_CLOCK_GATING(((ENABLE_R7_COARSE_CLOCK_GATING == 1) || (ENABLE_R7_COARSE_CLOCK_GATING == 3)) ? 1 : 0),
         .ENABLE_R7_POSTPROCESS_HOLD(ENABLE_R7_POSTPROCESS_HOLD),
-        .ENABLE_DUAL_POSITION(SHARE_COMPUTE_FABRIC &&
+        .ENABLE_DUAL_POSITION((ENABLE_CONV_DUAL_POSITION != 0) &&
+                              SHARE_COMPUTE_FABRIC &&
                               (ENABLE_DEDICATED_CONV_REPLAY == 0) &&
                               !ENABLE_PAIRED_CONV_BORROW),
         .ENABLE_PAIRED_CONV_BORROW(ENABLE_PAIRED_CONV_BORROW),
@@ -1407,6 +1417,7 @@ module v5_p24_dual_core_fullchain #(
         .external_result_acc(c0_result_acc),
         .external_compute_fault(shared_fabric_fault_conv_q),
         .external_compute_interleave(
+            (STATIC_SHARED_ARRAY == 0) &&
             (ENABLE_DEDICATED_CONV_REPLAY == 0) &&
             inter_image_attention_loan_enable && conv_prestart_active_q),
         .external_compute_pause(conv_core_pause),
@@ -1515,6 +1526,7 @@ module v5_p24_dual_core_fullchain #(
         .ENABLE_R7_COARSE_CLOCK_GATING(((ENABLE_R7_COARSE_CLOCK_GATING == 1) || (ENABLE_R7_COARSE_CLOCK_GATING == 2)) ? 1 : 0),
         .ENABLE_R8_TF_ZERO_ISOLATION(ENABLE_R8_TF_ZERO_ISOLATION),
         .ENABLE_R7_POSTPROCESS_HOLD(ENABLE_R7_POSTPROCESS_HOLD),
+        .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
         .ENABLE_RESULT_LOOKAHEAD(ENABLE_TF_RESULT_LOOKAHEAD),
         .ENABLE_TF_PRIVATE_LINEAR(ENABLE_TF_PRIVATE_LINEAR),
         .TF_PRIVATE_SPATIAL_LANES(TF_PRIVATE_SPATIAL_LANES),
@@ -1581,29 +1593,29 @@ module v5_p24_dual_core_fullchain #(
         .stage3_preload_done(stage3_preload_done),
         .stage3_frame_ready(stage3_frame_ready),
         .external_compute_stage_begin_valid(c1_stage_begin_valid),
-        .external_compute_stage_begin_ready(c1_stage_begin_ready),
+        .external_compute_stage_begin_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_begin_ready),
         .external_compute_stage_begin_group_count(
             c1_stage_begin_group_count),
         .external_compute_stage_begin_output_count(
             c1_stage_begin_output_count),
         .external_compute_stage_begin_tile_tag(c1_stage_begin_tile_tag),
         .external_compute_stage_weight_valid(c1_stage_weight_valid),
-        .external_compute_stage_weight_ready(c1_stage_weight_ready),
+        .external_compute_stage_weight_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_weight_ready),
         .external_compute_stage_weight_data(c1_stage_weight_data),
         .external_compute_stage_weight_last(c1_stage_weight_last),
         .external_compute_stage_bias_valid(c1_stage_bias_valid),
-        .external_compute_stage_bias_ready(c1_stage_bias_ready),
+        .external_compute_stage_bias_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_bias_ready),
         .external_compute_stage_bias_data(c1_stage_bias_data),
         .external_compute_stage_bias_last(c1_stage_bias_last),
-        .external_compute_stage_done(c1_stage_done),
-        .external_compute_stage_active(c1_stage_active),
-        .external_compute_staged_ready(c1_staged_ready),
+        .external_compute_stage_done((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_done),
+        .external_compute_stage_active((STATIC_SHARED_ARRAY != 0) ? '0 : c1_stage_active),
+        .external_compute_staged_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_staged_ready),
         .external_compute_activate_valid(c1_activate_valid),
-        .external_compute_activate_ready(c1_activate_ready),
-        .external_compute_copy_active(c1_copy_active),
-        .external_compute_copy_done(c1_copy_done),
+        .external_compute_activate_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activate_ready),
+        .external_compute_copy_active((STATIC_SHARED_ARRAY != 0) ? '0 : c1_copy_active),
+        .external_compute_copy_done((STATIC_SHARED_ARRAY != 0) ? '0 : c1_copy_done),
         .external_compute_start_valid(c1_operator_start_valid),
-        .external_compute_start_ready(c1_operator_start_ready),
+        .external_compute_start_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_operator_start_ready),
         .external_compute_cfg_position_count(c1_cfg_position_count),
         .external_compute_cfg_group_count(c1_cfg_group_count),
         .external_compute_cfg_depthwise(c1_cfg_depthwise),
@@ -1612,18 +1624,18 @@ module v5_p24_dual_core_fullchain #(
         .external_compute_cfg_output_base(c1_cfg_output_base),
         .external_compute_cfg_tile_tag(c1_cfg_tile_tag),
         .external_compute_group_mask_valid(c1_group_mask_valid),
-        .external_compute_group_mask_ready(c1_group_mask_ready),
+        .external_compute_group_mask_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_group_mask_ready),
         .external_compute_group_mask_position(c1_group_mask_position),
         .external_compute_group_mask_bits(c1_group_mask_bits),
-        .external_compute_busy(c1_operator_busy),
-        .external_compute_done(c1_operator_done),
+        .external_compute_busy((STATIC_SHARED_ARRAY != 0) ? '0 : c1_operator_busy),
+        .external_compute_done((STATIC_SHARED_ARRAY != 0) ? '0 : c1_operator_done),
         .external_compute_fault(shared_fabric_fault_transformer_q),
-        .external_compute_activation_req_valid(c1_activation_req_valid),
+        .external_compute_activation_req_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_req_valid),
         .external_compute_activation_req_ready(c1_activation_req_ready),
-        .external_compute_activation_req_position(c1_activation_req_position),
-        .external_compute_activation_req_group(c1_activation_req_group),
+        .external_compute_activation_req_position((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_req_position),
+        .external_compute_activation_req_group((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_req_group),
         .external_compute_activation_rsp_valid(c1_activation_rsp_valid),
-        .external_compute_activation_rsp_ready(c1_activation_rsp_ready),
+        .external_compute_activation_rsp_ready((STATIC_SHARED_ARRAY != 0) ? '0 : c1_activation_rsp_ready),
         .external_compute_activation_rsp_position(
             c1_activation_rsp_position),
         .external_compute_activation_rsp_group(c1_activation_rsp_group),
@@ -1636,14 +1648,14 @@ module v5_p24_dual_core_fullchain #(
             c1_activation_rsp_dw_spike),
         .external_compute_activation_rsp_pe_lane_valid(
             c1_activation_rsp_pe_lane_valid),
-        .external_compute_result_valid(c1_result_valid),
-        .external_compute_result_follow_valid(c1_result_follow_valid),
+        .external_compute_result_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_valid),
+        .external_compute_result_follow_valid((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_follow_valid),
         .external_compute_result_ready(c1_result_ready),
-        .external_compute_result_position(c1_result_position),
-        .external_compute_result_output_base(c1_result_output_base),
-        .external_compute_result_tile_tag(c1_result_tile_tag),
-        .external_compute_result_pe_mask(c1_result_pe_mask),
-        .external_compute_result_acc(c1_result_acc),
+        .external_compute_result_position((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_position),
+        .external_compute_result_output_base((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_output_base),
+        .external_compute_result_tile_tag((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_tile_tag),
+        .external_compute_result_pe_mask((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_pe_mask),
+        .external_compute_result_acc((STATIC_SHARED_ARRAY != 0) ? '0 : c1_result_acc),
         .compute_quiescent(transformer_core_quiescent),
         .private_linear_active(transformer_private_linear_active),
         .external_endpoint_fault(transformer_endpoint_fault),
@@ -1689,11 +1701,9 @@ module v5_p24_dual_core_fullchain #(
             (CONV_NATIVE_PRODUCT_PE_COUNT < -1) || (CONV_NATIVE_PRODUCT_PE_COUNT > 6) ||
             ((CONV_NATIVE_PRODUCT_PE_COUNT >= 0) && !ENABLE_DEDICATED_CONV_REPLAY))
             $fatal(1,"UNSUPPORTED_ZCU_PARALLEL_PRODUCT_CONFIGURATION");
-        if (((ENABLE_FULL_NATIVE_CONV_PRODUCT != 0) &&
-             (ENABLE_FULL_NATIVE_CONV_PRODUCT != 1)) ||
-            ((ENABLE_FULL_NATIVE_CONV_PRODUCT != 0) &&
-             (ENABLE_WINOGRAD_F23 == 0)))
-            $fatal(1,"FULL_NATIVE_CONV_PRODUCT_REQUIRES_F23");
+        if ((ENABLE_FULL_NATIVE_CONV_PRODUCT != 0) &&
+            (ENABLE_FULL_NATIVE_CONV_PRODUCT != 1))
+            $fatal(1,"FULL_NATIVE_CONV_PRODUCT_BOOLEAN");
         if (((ENABLE_DEDICATED_TF_DIRECT_ONLY != 0) &&
              (ENABLE_DEDICATED_TF_DIRECT_ONLY != 1)) ||
             ((ENABLE_DEDICATED_TF_DIRECT_ONLY != 0) &&
@@ -1777,6 +1787,8 @@ module v5_p24_dual_core_fullchain #(
         if (!rst_n) begin
             clear_accept_prev_q <= 1'b0;
         end else begin
+            if ((STATIC_SHARED_ARRAY != 0) && (c1_grant || c1_operator_busy || c1_stage_active))
+                $fatal(1, "STATIC_C1_ACTIVE_VIOLATION");
             if (clear_commit_q !== clear_accept_prev_q)
                 $fatal(1, "V5_DUAL_FULLCHAIN_CLEAR_COMMIT_DELAY");
             clear_accept_prev_q <= clear_accept;

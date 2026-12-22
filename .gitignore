@@ -36,3 +36,4 @@ Thumbs.db
 *.swp
 *.swo
 .agents/
+local_sim_out/

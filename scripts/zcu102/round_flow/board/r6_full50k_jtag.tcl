@@ -327,7 +327,7 @@ proc run_main {argv} {
     mwr -force 0xA0000000 2
     set g 0
     while {([rd_u32 0xA0000004] & 1) == 0 && $g < 100000} { incr g }
-    # Ensure r10s+ ring-streaming shell is disabled for SD-card chunked batch campaigns
+    # Ensure ring-streaming shell is disabled for SD-card chunked batch campaigns
     catch {mwr -force 0xA0000244 0}
     catch {mwr -force 0xA0000248 0}
     mwr -force 0xA0000000 2
@@ -349,7 +349,7 @@ proc run_main {argv} {
     mwr -force 0x0EFF0008 $per_chunk
     mwr -force 0x0EFF000C 1
     mwr -force 0x0EFF0010 0
-    mwr -force 0x0EFF0014 0x00000004
+    mwr -force 0x0EFF0014 0x00000006
     mwr -force 0x0EFF0018 0
     mwr -force 0x0EFF001C 0
 
@@ -606,3 +606,4 @@ if {[catch {run_main $argv} err]} {
     exit 1
 }
 exit 0
+

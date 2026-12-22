@@ -494,7 +494,7 @@ def locate_packed_dataset(total_images: int, explicit_dir: Path | None = None, r
         if avail >= total_images:
             return PackedDatasetReader(file_entries, total_images, str(root))
 
-    if repo_root is not None and total_images <= 10:
+    if explicit_dir is None and repo_root is not None and total_images <= 10:
         c10 = (repo_root / "weights/campaign10.bin").resolve()
         if c10.is_file() and c10.stat().st_size >= total_images * IMAGE_BYTES:
             return PackedDatasetReader([(c10, c10.stat().st_size // IMAGE_BYTES)], total_images, str(c10))

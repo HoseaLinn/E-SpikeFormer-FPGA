@@ -8,6 +8,12 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
  set full {zcu102_system_i/core/inst/u_top/u_pipeline/u_fullchain}
  set private "${full}/u_transformer_core/u_weighted_layer/g_private_linear.u_endpoint/g_quad.parallel_endpoint/"
  set shared "${full}/g_shared_compute.u_shared_compute_fabric/u_shared_staged_buffer/g_bitplane_stage.u_decoder/g_ring.decoder/"
+ # Decoupled 1,346-DSP architecture: 2x252 hybrid Transformer DSPs + 4x186 Conv DSPs (+ 84 Stem + 14 aux)
+ set hybrid 1
+ set assist 1
+ set lane_dsps 252
+ set bram36 0
+ set bram18 0
  set decoder_private "${private}decoder/"
  set shared_operator "${full}/g_shared_compute.u_shared_compute_fabric/u_shared_operator/g_local_pe_cluster"
  set cache "${full}/u_transformer_core/u_weighted_layer/g_external_weight_streamer.u_weight_streamer/u_refill_frontend/u_reader/g_cached.u_reader/"
@@ -30,8 +36,9 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
    if {[regexp {^spatial_lane\[0\]\.weight_owner\.local_weight_bank\[([0-9]+)\][./]} $rel -> pe] && [string match RAM* $ref]} {
     if {$pe<0 || $pe>23} {error "Private weight PE outside 0..23"}
     if {$ref eq "RAMB36E2" || $ref eq "RAMB18E2"} {
-     # R9h: the 64x320 resident row is a BRAM stripe when SPK_TF_BRAM_ROWS is set (claude_r7 r9h+).
+     # The 64x320 resident row is stored as a BRAM stripe when SPK_TF_BRAM_ROWS is set.
      if {![info exists ::env(SPK_TF_BRAM_ROWS)]} {error "Private payload must use distributed LUTRAM, not block RAM: $n/$ref"}
+     if {$ref eq "RAMB36E2"} {incr bram36} else {incr bram18}
      dict incr row_lutram $pe; puts $f "weight_bram\t$pe\t$n\t$ref\t$loc"; continue
     }
     if {[get_property PRIMITIVE_LEVEL $c] eq "MACRO" && [regexp {^RAM(16|32|64|128|256)} $ref]} {continue}
@@ -45,6 +52,12 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
     if {$phase eq "post_route" && $loc eq {}} {error "Unplaced private DSP: $n"}
     puts $f "private_dsp\t$lane\t$n\t$ref\t$loc"
    }
+  }
+  # Vivado can lift the hybrid MAC arrays above the logical private endpoint.
+  if {$hybrid && $ref eq "DSP48E2" && [regexp {^zcu102_system_i/core/spatial_lane\[([01])\]\.arithmetic/arithmetic/pair\[[0-9]+\]\.group8\[[0-3]\]\.lane\[(?:[4-7]\]\.hard|[23]\]\.assist)\.dsp/u_dsp48e1$} $n -> lane]} {
+   dict incr dsp_private $lane
+   if {$phase eq "post_route" && $loc eq {}} {error "Unplaced hybrid DSP: $n"}
+   puts $f "private_dsp\t$lane\t$n\t$ref\t$loc"
   }
   if {$ref eq "DSP48E2" && [string first $shared_operator $n]==0} {
    set rel [string range $n [string length $shared_operator] end]
@@ -74,21 +87,27 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
  foreach domain {shared private} {foreach copy {0 1 2 3} {for {set bit 0} {$bit<320} {incr bit} {
   if {![dict exists $decoders "$domain/$copy/$bit"]} {error "Missing decoder bit $domain/$copy/$bit"}
  }}}
- if {[dict size $dsp_shared]!=4 || [dict size $dsp_private]!=2 || [dict size $row_lutram]!=24} {error "Incomplete native arithmetic/weight inventory"}
- set shared_dsp_total 0; foreach group {0 1 2 3} {set gc [dict get $dsp_shared $group]; if {$gc != 96 && $gc != 192} {error "Expected 96 or 192 native product DSPs per shared cluster: $group/$gc"}; set shared_dsp_total [expr {$shared_dsp_total + $gc}]}
- foreach lane {0 1} {if {[dict get $dsp_private $lane]!=444} {error "Expected444 DSP per private spatial lane"}}
+ set groups {0 1 2 3}
+ if {[dict size $dsp_shared]!=[llength $groups] || [dict size $dsp_private]!=2 || [dict size $row_lutram]!=24} {error "Incomplete native arithmetic/weight inventory: Conv=$dsp_shared TF=$dsp_private weights=[dict size $row_lutram]"}
+ set shared_dsp_total 0; foreach group $groups {
+  set gc [dict get $dsp_shared $group]
+  set expect 186
+  if {$gc!=$expect} {error "Conv DSP mismatched cluster $group, expected $expect got $gc"}
+  incr shared_dsp_total $gc
+ }
+ foreach lane {0 1} {if {[dict get $dsp_private $lane]!=$lane_dsps} {error "Expected $lane_dsps DSP per private spatial lane"}}
  for {set pe 0} {$pe<24} {incr pe} {if {[dict get $row_lutram $pe]<1} {error "Private weight LUTRAM missing: $pe"}}
  set h [open [file join $frozen_root rtl v8_bitplane_axi_reader.sv] r];set code [read $h];close $h
  if {![regexp {parameter integer ZCU102_CACHE_BANKS\s*=\s*([0-9]+)} $code -> banks] || $banks<1 || $banks>96} {error "Missing explicit frozen cache geometry"}
  if {$cache_bram!=4*$banks} {error "Resident encoded cache missing or changed: $cache_bram expected=[expr {4*$banks}]"}
  set h [open [file join $output shared_native_counts_${phase}.txt] w]
- puts $h "shared_dsp=$shared_dsp_total\nprivate_dsp=888\nprivate_ramb36=0\nprivate_ramb18=0\ndecoder_ffs=2560\ndedicated_conv_primitives=0\nencoded_cache_bram=$cache_bram"
+ puts $h "shared_dsp=$shared_dsp_total\nprivate_dsp=[expr {2*$lane_dsps}]\nprivate_ramb36=$bram36\nprivate_ramb18=$bram18\ndecoder_ffs=2560\ndedicated_conv_primitives=0\nencoded_cache_bram=$cache_bram"
  close $h
  if {$phase eq "post_route"} {
   report_exceptions -file [file join $output route_exceptions.rpt]
   write_xdc -force [file join $output route_constraints.xdc]
  }
- puts "SHARED_CONV_NATIVE_SCOPE_PASS_NOT_TIMING phase=$phase shared_dsp=$shared_dsp_total private_dsp=888 decoder_ffs=2560 cache_bram=$cache_bram"
+ puts "SHARED_CONV_NATIVE_SCOPE_PASS_NOT_TIMING phase=$phase shared_dsp=$shared_dsp_total private_dsp=[expr {2*$lane_dsps}] decoder_ffs=2560 cache_bram=$cache_bram"
 }
 
 if {[info exists ::zcu102_decoder_audit_define_only]} {

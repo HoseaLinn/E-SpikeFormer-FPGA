@@ -77,7 +77,7 @@ module v5_p24_attention_core #(
     parameter integer A = 4,
     // Four result reservations cover the eight-clock reducer for A4 and A8.
     // The two-entry operand/context response FIFO remains independent.
-    parameter integer QCTX_SLOTS = 4,
+    parameter integer QCTX_SLOTS = 8,
     parameter integer PE_COUNT = 24,
     parameter integer LANES = 32,
     parameter integer HEADS = 8,
@@ -120,6 +120,10 @@ module v5_p24_attention_core #(
     // distributed RAM, consumes it with QCTX, and then reuses the same banks.
     parameter integer ENABLE_CONTEXT_TILE_FUSION = 1
 )(
+    output wire att_share_valid,
+    output wire [863:0] att_share_a,
+    output wire [95:0] att_share_b,
+    input wire [895:0] att_share_p,
     input  logic clk,
     input  logic rst_n,
     input  logic clear,
@@ -141,6 +145,7 @@ module v5_p24_attention_core #(
     output logic [3:0] state,
 
     output logic q_req_valid,
+    output logic q_read_window,
     input  logic q_req_ready,
     output logic [2:0] q_req_head,
     output logic [POS_W-1:0] q_req_position,
@@ -787,6 +792,9 @@ module v5_p24_attention_core #(
               {2'b0, qctx_capture_pending_q}) < 3'd2) ||
             qctx_response_pair_fire;
 
+        // A BRAM read is safe before slot arbitration. The valid token
+        // still uses the original credit, fault and slot checks.
+        q_read_window = state_oh_q[B_ATTN_QCTX] && !qctx_all_requests_q;
         q_req_valid = state_oh_q[B_ATTN_QCTX] && !local_fault_effective &&
                       !qctx_all_requests_q && qctx_slot_available &&
                       qctx_context_credit;
@@ -812,7 +820,9 @@ module v5_p24_attention_core #(
               ((out_pe_mask == {PE_COUNT{1'b1}}) ? 11'd24 : 11'd8)) ==
              {1'b0, channels_q});
 
-        reduce_in_valid = '0;
+        // Data selection uses the registered phase only. The matching
+        // handshake gates the short valid pipe and the DSP clock enables.
+        reduce_in_valid = {A{ktv_response_pair_fire || qctx_response_pair_fire}};
         reduce_in_mode_qctx = '0;
         reduce_in_lane_valid = '0;
         reduce_in_spike_a = '0;
@@ -827,9 +837,8 @@ module v5_p24_attention_core #(
                     CONTEXT_W] = context_rd_q[accel_i][lane_i/A][
                         (lane_i%A)*CONTEXT_W +: CONTEXT_W];
 
-        if (ktv_response_pair_fire) begin
+        if (state_oh_q[B_ATTN_KTV] || state_oh_q[B_ATTN_KTV_DRAIN]) begin
             for (accel_i = 0; accel_i < A; accel_i = accel_i + 1) begin
-                reduce_in_valid[accel_i] = 1'b1;
                 reduce_in_mode_qctx[accel_i] = 1'b0;
                 reduce_in_spike_a[
                     accel_i*LANES*3 +: LANES*3] =
@@ -847,9 +856,8 @@ module v5_p24_attention_core #(
                     reduce_in_lane_valid[accel_i*LANES+lane_i] =
                         (ktv_rsp_group_q != 3'd6) || (lane_i < 4);
             end
-        end else if (qctx_response_pair_fire) begin
+        end else begin
             for (accel_i = 0; accel_i < A; accel_i = accel_i + 1) begin
-                reduce_in_valid[accel_i] = 1'b1;
                 reduce_in_mode_qctx[accel_i] = 1'b1;
                 reduce_in_tag[accel_i*TAG_W +: TAG_W] = {
                     (17-QCTX_SLOT_W)'(0), qctx_rsp_position_q,
@@ -907,7 +915,9 @@ module v5_p24_attention_core #(
         .A(A), .LANES(LANES), .CONTEXT_W(CONTEXT_W),
         .SUM_W(SUM_W), .TAG_W(TAG_W)
     ) u_reduce32x4 (
-        .clk(clk), .rst_n(reduce_rst_n),
+                .att_share_valid(att_share_valid),.att_share_a(att_share_a),
+        .att_share_b(att_share_b),.att_share_p(att_share_p),
+.clk(clk), .rst_n(reduce_rst_n),
         .in_valid(reduce_in_valid),
         .in_mode_qctx(reduce_in_mode_qctx),
         .in_lane_valid(reduce_in_lane_valid),
@@ -1011,30 +1021,28 @@ module v5_p24_attention_core #(
     // reset/clear the queue is empty, and every visible head is initialized
     // by an accepted capture or a previously initialized tail. A coincident
     // abandoned write has no visibility token and is overwritten on reuse.
-    // Keep the original head/tail schedule and its response latency.
+    // Two credits cover both stored entries and the capture in flight.
+    // The range fault is sticky until clear, which also flushes the FIFO.
+    // A faulted speculative pop can never be published to the reducer.
+    // All metadata and reducer valids still use qctx_response_pair_fire.
+    wire payload_pop = q_rsp_valid &&
+        (state_oh_q[B_ATTN_QCTX] || state_oh_q[B_ATTN_QCTX_DRAIN]) &&
+        (qctx_fifo_count_q != 0);
     always_ff @(posedge clk) begin : p_qctx_payload
-        unique case ({qctx_capture_pending_q, qctx_response_pair_fire})
-            2'b10: begin
-                if (qctx_fifo_count_q == 0)
-                    qctx_context_head_q <= qctx_capture_context_comb;
-                else
-                    qctx_context_tail_q <= qctx_capture_context_comb;
-            end
-            2'b01: begin
-                if (qctx_fifo_count_q == 2)
-                    qctx_context_head_q <= qctx_context_tail_q;
-            end
-            2'b11: begin
-                if (qctx_fifo_count_q == 1)
-                    qctx_context_head_q <= qctx_capture_context_comb;
-                else begin
-                    qctx_context_head_q <= qctx_context_tail_q;
-                    qctx_context_tail_q <= qctx_capture_context_comb;
-                end
-            end
-            default: begin end
-        endcase
+        if (qctx_capture_pending_q && (qctx_fifo_count_q == 0 || payload_pop))
+            qctx_context_head_q <= qctx_capture_context_comb;
+        else if (payload_pop && qctx_fifo_count_q == 2)
+            qctx_context_head_q <= qctx_context_tail_q;
+        if (qctx_capture_pending_q && qctx_fifo_count_q == 1 && !payload_pop)
+            qctx_context_tail_q <= qctx_capture_context_comb;
     end
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (rst_n && !clear_fire) begin
+        assert ({1'b0,qctx_fifo_count_q} + {2'b0,qctx_capture_pending_q} <= 3'd2)
+            else $fatal(1,"Q-context capture exceeded two credits");
+        assert (local_fault_effective || payload_pop == qctx_response_pair_fire);
+    end
+`endif
 
     always_comb begin : p_state_next
         state_oh_d = state_oh_q;
@@ -1691,7 +1699,7 @@ module v5_p24_attention_core #(
     logic [8+3:0] k_req_hold_q;
     logic [CHANNEL_W+3-1:0] v_req_hold_q;
     initial begin
-        if (((A != 4) && (A != 8)) || (QCTX_SLOTS != 2 && QCTX_SLOTS != 4) || (PE_COUNT != 24) || (LANES != 32) ||
+        if (((A != 4) && (A != 8)) || (QCTX_SLOTS != 2 && QCTX_SLOTS != 4 && QCTX_SLOTS != 8) || (PE_COUNT != 24) || (LANES != 32) ||
             (HEADS != 8) || (POSITIONS != 196) || (MAX_DK != 24) ||
             (MAX_DV != 96) || (MAX_GLOBAL_V != 768) ||
             (TOKEN_GROUPS != 7) || (CONTEXT_W != 12) ||

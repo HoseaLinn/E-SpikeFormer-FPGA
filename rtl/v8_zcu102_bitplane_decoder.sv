@@ -82,13 +82,29 @@ module v8_zcu102_bitplane_decoder #(
     end else begin:g_no_local_outputs
         assign m_record_copies='0;
     end endgenerate
-    always_ff @(posedge clk)if(input_fire)begin
+    // The write pointer advances in pairs. With two free words its targets
+    // are disjoint from the owned span [rd_q, rd_q + count_q). Capture
+    // into these unowned words using only local registers. Only input_fire
+    // publishes the pair and advances wr_q. A stalled or cancelled transfer
+    // thus has no visible effect, even across ring wrap.
+    wire pair_writable = active_q && !input_last_q && !fault_q && count_q<=14;
+`ifndef SYNTHESIS
+    always_ff @(posedge clk) if (rst_n && !clear && !start && active_q) begin
+        assert (count_q<=16 && wr_q[0]==0 && (rd_q+count_q[3:0])==wr_q)
+            else $fatal(1,"decoder ring ownership mismatch");
+        assert (!input_fire || pair_writable);
+    end
+`endif
+    always_ff @(posedge clk)if(pair_writable)begin
         ring[wr_q]<=s_data[31:0];ring[wr_q+4'd1]<=s_data[63:32];
         ring_header_legal[wr_q]<=word_header_legal(s_data[31:0]);
         ring_header_legal[wr_q+4'd1]<=word_header_legal(s_data[63:32]);
         ring_is_zero[wr_q]<=(s_data[31:0]==32'd0);
         ring_is_zero[wr_q+4'd1]<=(s_data[63:32]==32'd0);
     end
+    // Match the replica edge even when clear cancels an EMIT. The
+    // cancelled payload remains invalid. No reset/clear fanout on data.
+    always_ff @(posedge clk) if (!start && emit_fire) m_record<=decoded_record;
     always_ff @(posedge clk)begin
         done<=0;
         if(!rst_n||clear)begin
@@ -135,7 +151,7 @@ module v8_zcu102_bitplane_decoder #(
                 state_q<=EMIT;
             end
             if(emit_fire)begin
-                m_record<=decoded_record;m_valid<=1;m_last<=remaining_q==1;
+                m_valid<=1;m_last<=remaining_q==1;
                 remaining_q<=remaining_q-1'b1;state_q<=remaining_q==1?WAIT_OUTPUT:(header_fire?LITERALS:HEADER);
             end
             if(active_q&&!fault_q)begin

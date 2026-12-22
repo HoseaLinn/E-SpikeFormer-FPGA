@@ -14,7 +14,9 @@
 // All requests use ready/valid semantics and remain asserted through stalls.
 // No false completion pulse is emitted on a fault.  Any core/fabric/protocol
 // fault is sticky until global clear.
-module v5_p24_dual_compute_owner_supervisor (
+module v5_p24_dual_compute_owner_supervisor #(
+    parameter integer STATIC_SHARED_ARRAY = 0
+) (
     input  logic clk,
     input  logic rst_n,
     input  logic clear,
@@ -104,8 +106,14 @@ module v5_p24_dual_compute_owner_supervisor (
     output logic [63:0] c1_release_wait_cycles,
     output logic [63:0] c1_quiescent_wait_cycles,
     output logic [63:0] c1_handoff_overlap_cycles,
-    output logic [63:0] fault_events
+    output logic [63:0] fault_events,
+    input  tri0 conv_prestart_fire_in,
+    output logic static_c0_ready_for_start
 );
+    logic loan_local_stop_certificate;
+    generate
+    if (STATIC_SHARED_ARRAY == 0) begin : g_dyn
+    assign static_c0_ready_for_start = 1'b1;
     typedef enum logic [3:0] {
         S_IDLE          = 4'd0,
         S_C0_ACQUIRE    = 4'd1,
@@ -164,7 +172,6 @@ module v5_p24_dual_compute_owner_supervisor (
     // registered pause boundary independent of shared-fabric tail drain.
     (* keep = "true", shreg_extract = "no", max_fanout = 8 *)
     logic loan_release_authorized_q;
-    logic loan_local_stop_certificate;
 
     // Retain completion across a private-compute loan. It is consumed only
     // after the ordinary shared-owner release, never by an early user result.
@@ -736,4 +743,101 @@ module v5_p24_dual_compute_owner_supervisor (
     end
     // synthesis translate_on
 `endif
+    end else begin : g_static
+        // Static mode: 24-PE Shared Array exclusively owned by Conv (C0).
+        // C1 is permanently disconnected; TF executes standalone on its 1,140 DSPs.
+        localparam logic [1:0] ST_ACQ = 2'd0, ST_READY = 2'd1, ST_RUN = 2'd2, ST_REL = 2'd3;
+        logic [1:0] st_q;
+        logic st_adopted_q, st_done_released_q, st_emit_done_q;
+        wire st_fault = conv_core_fault || shared_fabric_fault;
+        assign state = {2'd0, st_q};
+        assign loan_local_stop_certificate = 1'b0;
+        assign static_c0_ready_for_start = (st_q == ST_READY) && c0_grant && !st_done_released_q && !st_fault;
+        assign c0_acquire_valid = (st_q == ST_ACQ) && !c0_grant && !st_fault && rst_n && !clear;
+        assign c0_release_valid = (st_q == ST_REL) && c0_grant && !st_fault;
+        assign c1_acquire_valid = 1'b0;
+        assign c1_release_valid = 1'b0;
+        assign conv_core_pause = 1'b0;
+        assign conv_compute_loan_active = 1'b0;
+        assign conv_core_start_valid = (st_q == ST_READY) && c0_grant && !st_done_released_q &&
+            conv_supervisor_start_valid && !conv_core_prestarted && !st_fault;
+        assign conv_supervisor_start_ready = !st_fault &&
+            (conv_core_prestarted ? 1'b1 : ((st_q == ST_READY) && c0_grant && !st_done_released_q && conv_core_start_ready));
+        assign conv_supervisor_done = st_emit_done_q;
+        assign conv_supervisor_fault = st_fault;
+        assign transformer_core_start_valid = transformer_supervisor_start_valid;
+        assign transformer_supervisor_start_ready = transformer_core_start_ready;
+        assign transformer_supervisor_done = transformer_core_done;
+        assign transformer_supervisor_fault = transformer_core_fault;
+        assign busy = (st_q != ST_READY) || st_done_released_q;
+        assign fault = st_fault || transformer_core_fault;
+        assign conv_phase_active = (st_q == ST_RUN) || (st_q == ST_REL);
+        assign transformer_phase_active = 1'b0;
+        assign c1_preacquired_for_handoff = 1'b0;
+        assign completed_commands = 64'd0;
+        assign completed_full_inferences = 64'd0;
+        assign completed_inferences = 64'd0;
+        assign c0_acquisitions = 64'd0;
+        assign c0_releases = 64'd0;
+        assign c1_acquisitions = 64'd0;
+        assign c1_releases = 64'd0;
+        assign conv_core_starts = 64'd0;
+        assign conv_core_done_events = 64'd0;
+        assign conv_supervisor_done_events = 64'd0;
+        assign transformer_core_starts = 64'd0;
+        assign transformer_core_done_events = 64'd0;
+        assign transformer_supervisor_done_events = 64'd0;
+        assign c0_acquire_wait_cycles = 64'd0;
+        assign c0_grant_wait_cycles = 64'd0;
+        assign c0_release_wait_cycles = 64'd0;
+        assign c0_quiescent_wait_cycles = 64'd0;
+        assign c1_acquire_wait_cycles = 64'd0;
+        assign c1_grant_wait_cycles = 64'd0;
+        assign c1_release_wait_cycles = 64'd0;
+        assign c1_quiescent_wait_cycles = 64'd0;
+        assign c1_handoff_overlap_cycles = 64'd0;
+        assign fault_events = 64'd0;
+        wire conv_sup_fire_w = conv_supervisor_start_valid && conv_supervisor_start_ready;
+        wire conv_launch_w = (conv_core_start_valid && conv_core_start_ready) || conv_prestart_fire_in;
+        always_ff @(posedge clk) begin
+            st_emit_done_q <= 1'b0;
+            if (!rst_n || clear) begin
+                st_q <= ST_ACQ;
+                st_adopted_q <= 1'b0;
+                st_done_released_q <= 1'b0;
+            end else begin
+                if (conv_sup_fire_w) begin
+                    if (st_done_released_q) begin
+                        st_done_released_q <= 1'b0;
+                        st_emit_done_q <= 1'b1;
+                    end else begin
+                        st_adopted_q <= 1'b1;
+                    end
+                end
+                case (st_q)
+                    ST_ACQ: begin
+                        if (c0_grant) st_q <= ST_READY;
+                    end
+                    ST_READY: begin
+                        if (conv_launch_w) st_q <= ST_RUN;
+                    end
+                    ST_RUN: begin
+                        if (conv_core_done) st_q <= ST_REL;
+                    end
+                    ST_REL: begin
+                        if (c0_release_valid && c0_release_ready) begin
+                            st_q <= ST_ACQ;
+                            if (st_adopted_q || conv_sup_fire_w) begin
+                                st_adopted_q <= 1'b0;
+                                st_emit_done_q <= 1'b1;
+                            end else begin
+                                st_done_released_q <= 1'b1;
+                            end
+                        end
+                    end
+                endcase
+            end
+        end
+    end
+    endgenerate
 endmodule

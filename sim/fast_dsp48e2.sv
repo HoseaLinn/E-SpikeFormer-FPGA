@@ -102,15 +102,16 @@ module DSP48E2 #(
   input RSTM,
   input RSTP
 );
-  
 
   localparam integer VERIFICATION_FAST_MODEL=1;
   // Verification-only specialization. Never add to the production file list.
   // Registered multiply, direct ONE48 add/accumulate and TWO24 add only.
   logic [29:0] a1=0,a2=0;
   logic [17:0] b1=0,b2=0;
+  logic [8:0] opmode_q=0;
   logic signed [44:0] m=0;
   logic [47:0] cq=0,pq=0,x,z,result; wire [47:0] cc=(CREG==0)?C:cq;
+  wire [8:0] opm=(OPMODEREG==0)?OPMODE:opmode_q;
   wire [29:0] aa=(AREG==0)?A:a2;
   wire [17:0] bb=(BREG==0)?B:b2;
   wire signed [44:0] product=$signed(aa[26:0])*$signed(bb);
@@ -122,16 +123,16 @@ module DSP48E2 #(
     x=0;z=0;
     if(USE_MULT=="MULTIPLY") begin
       x={{3{mm[44]}},mm};
-      z=OPMODE[6:4]==3'b001 ? PCIN : OPMODE[6:4]==3'b011 ? cc : 48'd0;
+      z=opm[6:4]==3'b001 ? PCIN : opm[6:4]==3'b011 ? cc : 48'd0;
     end else begin
       x={aa,bb};
-      case(OPMODE[6:4])3'b011:z=cc;3'b010:z=pq;default:z=0;endcase
+      case(opm[6:4])3'b011:z=cc;3'b010:z=pq;default:z=0;endcase
     end
     if(USE_SIMD=="TWO24")result={24'(x[47:24]+z[47:24]),24'(x[23:0]+z[23:0])};
-    else result=x+z;
+    else result=x+z+((opm[8:7]==2'b11)?cc:48'd0);
   end
   always @(posedge CLK or posedge glbl.GSR)begin
-    if(glbl.GSR)begin a1<=0;a2<=0;b1<=0;b2<=0;cq<=0;m<=0;pq<=0;end
+    if(glbl.GSR)begin a1<=0;a2<=0;b1<=0;b2<=0;opmode_q<=0;cq<=0;m<=0;pq<=0;end
     else begin
       if(RSTA)begin a1<=0;a2<=0;end
       else begin
@@ -143,24 +144,25 @@ module DSP48E2 #(
         if(CEB1)b1<=B;
         if(CEB2)b2<=(BREG==2)?b1:B;
       end
+      if(RSTCTRL)opmode_q<=0;else if(CECTRL)opmode_q<=OPMODE;
       if(RSTC)cq<=0;else if(CEC)cq<=C;
       if(RSTM)m<=0;else if(CEM)m<=product;
       if(RSTP)pq<=0;else if(CEP)pq<=result;
       if(CEP&&!RSTP)begin
-        if(ALUMODE!=0||CARRYIN||CARRYINSEL!=0||OPMODE[8:7]!=0)$fatal(1,"FAST_DSP_UNSUPPORTED_CONTROL");
-        if(USE_MULT=="MULTIPLY"&&OPMODE!=9'b000000101&&OPMODE!=9'b000010101&&OPMODE!=9'b000110101)$fatal(1,"FAST_DSP_UNSUPPORTED_MULT_MODE");
-        if(USE_MULT=="NONE"&&OPMODE!=9'b000110011&&OPMODE!=9'b000100011)$fatal(1,"FAST_DSP_UNSUPPORTED_ADD_MODE");
+        if(ALUMODE!=0||CARRYIN||CARRYINSEL!=0||(opm[8:7]!=0&&opm!=9'b110010101))$fatal(1,"FAST_DSP_UNSUPPORTED_CONTROL");
+        if(USE_MULT=="MULTIPLY"&&opm!=9'b000000101&&opm!=9'b000010101&&opm!=9'b000110101&&opm!=9'b110010101)$fatal(1,"FAST_DSP_UNSUPPORTED_MULT_MODE");
+        if(USE_MULT=="NONE"&&opm!=9'b000110011&&opm!=9'b000100011)$fatal(1,"FAST_DSP_UNSUPPORTED_ADD_MODE");
       end
     end
   end
   // PREG=0 is qualified only for the non-feedback direct TWO24 sum.
   always @(posedge CLK) if(PREG==0 && !glbl.GSR) begin
-    if(OPMODE!=9'b000110011 || ALUMODE!=0 || CARRYIN || CARRYINSEL!=0 || INMODE!=0)
+    if(opm!=9'b000110011 || ALUMODE!=0 || CARRYIN || CARRYINSEL!=0 || INMODE!=0)
       $fatal(1,"FAST_DSP_UNSUPPORTED_COMBINATIONAL_SUM_CONTROL");
   end
   initial begin
     if(PREG==0 && (USE_MULT!="NONE" || USE_SIMD!="TWO24" || AREG!=0 || BREG!=0 || MREG!=0 || DREG!=0 || ADREG!=0))
       $fatal(1,"FAST_DSP_UNSUPPORTED_COMBINATIONAL_SUM_PARAMETER");
-    if((PREG!=0&&PREG!=1)||OPMODEREG!=0||ALUMODEREG!=0||CREG>1||(PREG==0&&CREG!=0)||INMODEREG!=0||CARRYINREG!=0||CARRYINSELREG!=0||AREG>2||BREG>2||AREG!=BREG||A_INPUT!="DIRECT"||B_INPUT!="DIRECT"||AMULTSEL!="A"||BMULTSEL!="B"||USE_PATTERN_DETECT!="NO_PATDET")$fatal(1,"FAST_DSP_UNSUPPORTED_PARAMETER");
+    if((PREG!=0&&PREG!=1)||OPMODEREG>1||ALUMODEREG!=0||CREG>1||(PREG==0&&CREG!=0)||INMODEREG!=0||CARRYINREG!=0||CARRYINSELREG!=0||AREG>2||BREG>2||A_INPUT!="DIRECT"||B_INPUT!="DIRECT"||AMULTSEL!="A"||BMULTSEL!="B"||USE_PATTERN_DETECT!="NO_PATDET")$fatal(1,"FAST_DSP_UNSUPPORTED_PARAMETER");
   end
 endmodule

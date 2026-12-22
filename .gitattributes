@@ -23,3 +23,7 @@
 *.json text eol=lf
 *.txt text eol=lf
 *.bif text eol=lf
+*.tsv text eol=lf
+*.log text eol=lf
+*.rpt text eol=lf
+*.ps1 text eol=lf

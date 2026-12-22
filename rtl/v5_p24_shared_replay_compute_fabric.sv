@@ -496,6 +496,7 @@ module v5_p24_shared_replay_compute_fabric #(
     input  logic clk,
     input  logic rst_n,
     input  logic clear,
+    input  logic clear_next,
 
     input  logic c0_acquire_valid,
     output logic c0_acquire_ready,
@@ -1463,7 +1464,17 @@ module v5_p24_shared_replay_compute_fabric #(
     assign cleanup_active = release_cleanup_q || cut_cleanup_q ||
                             buffer_cleanup_q || operator_cleanup_q;
     assign resource_clear = clear || release_cleanup_q;
-    assign cut_resource_clear = clear || cut_cleanup_q;
+    // Capture the OR one edge earlier. clear_next is the D input of
+    // clear_commit_shared_q. Match the synchronous reset of both source FFs.
+    always_ff @(posedge clk) begin
+        if (!rst_n) cut_resource_clear <= 1'b0;
+        else cut_resource_clear <= clear_next || (!clear && release_cleanup_q);
+    end
+`ifdef V5_SIM_ASSERTS
+    always_ff @(posedge clk)
+        if (rst_n && (cut_resource_clear !== (clear || cut_cleanup_q)))
+            $fatal(1, "R16P_CUT_CLEAR_MISMATCH");
+`endif
     // Only the sticky fault register fans into every physical cut.  The
     // first visible fault cycle is still stopped at each client-local ingress
     // and at the public VALID muxes below by fault_active; on the following

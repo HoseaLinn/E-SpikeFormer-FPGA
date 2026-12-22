@@ -121,6 +121,7 @@ module v5_p24_attention_operand_store #(
     // One Q row per request.  rsp_data is zero-extended to dk=24 and the
     // lane mask identifies the legal dk=16/24 low lanes.
     input  logic q_req_valid,
+    input  logic q_read_window,
     output logic q_req_ready,
     input  logic q_req_context_slot,
     input  logic [7:0] q_req_generation,
@@ -752,7 +753,10 @@ module v5_p24_attention_operand_store #(
         (state_oh_q[B_LOAD] || state_oh_q[B_FLUSH]) && !fault_q &&
         !accept_all_q &&
         (!batch_stage_valid_q ||
-         (batch_stage_sink_ready && !final_batch));
+         // If both ingress slots are full reserve any released slot
+         // for the staged token. Reopen admission on the next count.
+         // Cuts the mode/flush -> commit -> pop -> data enable path.
+         ((ingress_count_q < 2) && !final_batch));
     assign load_batch_accept = load_batch_valid && load_batch_ready;
     assign batch_fire = batch_stage_valid_q && batch_stage_sink_ready;
     assign ingress_push = batch_fire;
@@ -878,6 +882,40 @@ module v5_p24_attention_operand_store #(
         end
     end
 
+    // Each row is 24 spikes. Dk=24 occupies one bank. Dk=16
+    // crosses a row boundary on heads 1, 4 and 7 only. The BRAM
+    // output may be overwritten only when q_pending_ready.
+    logic [7:0] q_read_mask;
+    always_comb begin
+        if (q_req_dk == 5'd24) q_read_mask = 8'b1 << q_req_head;
+        else case (q_req_head)
+            0: q_read_mask=8'h01;
+            1: q_read_mask=8'h03;
+            2: q_read_mask=8'h02;
+            3: q_read_mask=8'h04;
+            4: q_read_mask=8'h0c;
+            5: q_read_mask=8'h08;
+            6: q_read_mask=8'h10;
+            default: q_read_mask=8'h30;
+        endcase
+    end
+    wire [7:0] q_read_en = {8{q_read_window && q_req_ready}} & q_read_mask;
+`ifdef V5_SIM_ASSERTS
+    longint unsigned checked_q_requests=0,checked_q_banks=0;
+    always_ff @(posedge clk) if (rst_n && !clear) begin
+        checked_q_banks<=checked_q_banks+$countones(q_read_en);
+        if (q_req_fire) begin
+            checked_q_requests<=checked_q_requests+1;
+            for(integer i=0;i<8;i++) begin
+                if(q_read_en[i] !== ((int'(q_req_head)*int'(q_req_dk)<(i+1)*24) &&
+                     ((int'(q_req_head)+1)*int'(q_req_dk)>i*24)))
+                    $fatal(1,"Q_READ_MASK");
+            end
+        end
+        if (!q_pending_ready && |q_read_en) $fatal(1,"Q_READ_STALL");
+    end
+    final $display("Q_BANK_READS req=%0d enabled=%0d old=%0d",checked_q_requests,checked_q_banks,checked_q_requests*8);
+`endif
     genvar operand_bank_g;
     generate
         for (operand_bank_g = 0; operand_bank_g < Q_TILES;
@@ -897,7 +935,7 @@ module v5_p24_attention_operand_store #(
                 .wr_en(q_bank_wr_en[operand_bank_g]),
                 .wr_addr({commit_context_q, commit_position_q}),
                 .wr_data(commit_spike_q),
-                .rd_en(q_req_fire),
+                .rd_en(q_read_en[operand_bank_g]),
                 .rd_addr({q_req_context_slot, q_req_position}),
                 .rd_data(q_bank_rd_q[operand_bank_g])
             );

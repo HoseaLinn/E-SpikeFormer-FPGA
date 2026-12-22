@@ -106,11 +106,9 @@ file mkdir $bd_dst_dir
 file copy -force "$flow_dir/zcu102_system.bd" "$bd_dst_dir/zcu102_system.bd"
 set bd_file [read_bd "$bd_dst_dir/zcu102_system.bd"]
 open_bd_design $bd_file
-if {[info exists build_id]} {
-    set_property -dict [list CONFIG.BUILD_ID $build_id CONFIG.ATTENTION_LANES {8}] [get_bd_cells core]
-} else {
-    set_property CONFIG.ATTENTION_LANES {8} [get_bd_cells core]
-}
+# Enforce the decoupled dual-engine BD parameters on every build, including a clean project.
+
+source "$flow_dir/dual_config.tcl"
 validate_bd_design -force
 save_bd_design
 generate_target all $bd_file

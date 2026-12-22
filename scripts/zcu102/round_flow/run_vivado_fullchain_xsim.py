@@ -42,9 +42,12 @@ module simulation_top;
         #1;
         if (tb.dut.winograd_layer_enable !== 6'd31 ||
             tb.dut.u_fullchain.winograd_layer_enable !== 6'd31 ||
-            tb.dut.u_fullchain.u_transformer_core.winograd_layer_enable !== 1'b0)
+            tb.dut.u_fullchain.u_transformer_core.winograd_layer_enable !== 1'b0 ||
+            tb.dut.STATIC_SHARED_ARRAY != 1 ||
+            tb.dut.ATTENTION_LANES != 8 ||
+            tb.dut.ENABLE_FULL_NATIVE_CONV_PRODUCT != 1)
             $fatal(1, "BACKEND_PROFILE_WINOGRAD_MISMATCH");
-        $display("BACKEND_PROFILE_PASS winograd_layer_enable=31 transformer_winograd=0");
+        $display("BACKEND_PROFILE_PASS winograd_layer_enable=31 transformer_winograd=0 static=1 attention=8 full_native_conv=1");
     end
 
     // Passive per-image window observer (zero effect on DUT or testbench signals)
@@ -340,7 +343,7 @@ def run_cmd(cmd: list[str], cwd: Path, log_path: Path, env: dict[str, str]) -> t
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--tag", default="r10s", help="Simulation build tag (outputs to build_sim_<tag>, default: r10s)")
+    ap.add_argument("--tag", default="zcu102_300mhz", help="Simulation build tag (outputs to build_sim_<tag>, default: zcu102_300mhz)")
     ap.add_argument("--images", type=int, default=6, help="Campaign image count (1..10)")
     ap.add_argument("--git-ref", default=None, help="Optional git commit/ref to source rtl/ from")
     ap.add_argument("--full-native-dsp", action="store_true", help="Enable ENABLE_FULL_NATIVE_CONV_PRODUCT=1 in tb")
@@ -373,13 +376,14 @@ def main() -> None:
         rtl_files = collect_rtl_files(rtl_root)
         tb_src = TB_TEN_PATH.read_text(encoding="utf-8")
         tb_lines = tb_src.splitlines()
-        # Hoist late observer/function block (lines 2034..2322, 1-indexed) before ps_axi_arready
-        start_idx = next(i for i, ln in enumerate(tb_lines) if "wire [63:0] conv_local_run_cycles;" in ln)
-        end_idx = next(i for i, ln in enumerate(tb_lines) if "initial begin #1;" in ln)
-        insert_idx = next(i for i, ln in enumerate(tb_lines) if "assign ps_axi_arready =" in ln)
-        hoisted = tb_lines[start_idx:end_idx]
-        tb_lines = tb_lines[:insert_idx] + hoisted + tb_lines[insert_idx:start_idx] + tb_lines[end_idx:]
-        tb_src = "\n".join(tb_lines) + "\n"
+        # Hoist late observer/function block before ps_axi_arready only if needed (legacy TB layouts)
+        start_idx = next((i for i, ln in enumerate(tb_lines) if "wire [63:0] conv_local_run_cycles;" in ln), -1)
+        end_idx = next((i for i, ln in enumerate(tb_lines) if "initial begin #1;" in ln), -1)
+        insert_idx = next((i for i, ln in enumerate(tb_lines) if "assign ps_axi_arready =" in ln), -1)
+        if 0 <= insert_idx < start_idx < end_idx:
+            hoisted = tb_lines[start_idx:end_idx]
+            tb_lines = tb_lines[:insert_idx] + hoisted + tb_lines[insert_idx:start_idx] + tb_lines[end_idx:]
+            tb_src = "\n".join(tb_lines) + "\n"
         tb_src = tb_src.replace(
             "(reverse_adopt_count != ((campaign_image_count > 1) ? 1 : 0)) ||",
             "(reverse_adopt_count > (campaign_image_count - 1)) ||",

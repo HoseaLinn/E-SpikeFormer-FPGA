@@ -57,8 +57,8 @@ def log(status_log: Path, msg: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="End-to-end Vivado 2025.1 300.000 MHz RTL-to-bitstream sign-off workflow")
-    ap.add_argument("--round-tag", default="r10s_26120901")
-    ap.add_argument("--build-id", default="0x26120901")
+    ap.add_argument("--round-tag", default="zcu102_300mhz")
+    ap.add_argument("--build-id", default="0x26122201")
     ap.add_argument("--build-only", action="store_true", help="Stop after generating signed-off .bit without JTAG board deployment")
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--board-out", type=Path, default=None)
@@ -203,13 +203,11 @@ def main() -> int:
         log(status_log, f"WARNING: run_board_round.py exited with rc={bproc.returncode}; bitstream is ready.")
         return 3
 
-    r12_script = FLOW_DIR / "board" / "run_12rounds_power.py"
-    if not r12_script.is_file():
-        r12_script = out_dir / "run_r5_12rounds.py"
-    if r12_script.is_file():
+    pwr12_script = FLOW_DIR / "board" / "run_12rounds_power.py"
+    if pwr12_script.is_file():
         log(status_log, "50,000-IMAGE GOLDEN SHA256 PASSED! Launching 12-round thermally-equilibrated INA226 PL7 power benchmark...")
         pproc = subprocess.run(
-            [sys.executable, "-B", str(r12_script), "--build-id", args.build_id, "--bit", str(bit_file), "--out-dir", str(board_out)],
+            [sys.executable, "-B", str(pwr12_script), "--build-id", args.build_id, "--bit", str(bit_file), "--out-dir", str(board_out)],
             cwd=str(REPO),
             capture_output=True,
             text=True,

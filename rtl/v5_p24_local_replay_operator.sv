@@ -224,7 +224,13 @@ module v5_p24_local_replay_operator #(
     (* max_fanout = 16 *) logic winograd_2d_q;
     logic [4:0] winograd_layer_id_q;
     logic dual_position_q;
-    wire [2:0] result_quantum = winograd_2d_q ? 3'd4 : ((winograd_f23_q || dual_position_q) ? 3'd2 : 3'd1);
+    wire cfg_pair_cache = requested_w2d && (cfg_position_count[2:0]==0) &&
+        ((cfg_group_count==8 && cfg_position_count<=4096) ||
+         (cfg_group_count==16 && cfg_position_count<=2048) ||
+         (cfg_group_count==32 && cfg_position_count<=1024));
+    wire start_replay=cfg_pair_cache && cfg_output_base!=0;
+    logic replay_pairs,save_pairs;
+    wire [3:0] result_quantum = replay_pairs ? 4'd8 : winograd_2d_q ? 3'd4 : ((winograd_f23_q || dual_position_q) ? 3'd2 : 3'd1);
     // Completion control is intentionally narrow and independent of the
     // 64-bit performance counter.  A 64-bit increment-plus-compare formerly
     // placed seventeen CARRY4 levels directly on running_q/D.
@@ -837,6 +843,68 @@ module v5_p24_local_replay_operator #(
     // owning endpoint, so allowing that dead transaction into the fixed-
     // latency cluster is safe.  This removes mask popcount, bounds checks and
     // scoreboard compares from the cluster valid pipeline.
+    // Two sequential 2x2 tiles share a weight row. Save the first tile
+    // by group, then send both factors to the DSP on the second tile.
+    // Keep the original request/credit protocol and ordered result FIFO.
+    localparam bit PAIR_CAPABLE = ENABLE_WINOGRAD_F23 && ENABLE_R9_DSP_PAIR &&
+        ENABLE_DUAL_POSITION && DUAL_PE_LIMIT >= PE_COUNT && LANES == 32 &&
+        RESULT_FIFO_DEPTH >= 8 && (NATIVE_PRODUCT_PE_COUNT >= LOCAL_PE_COUNT ||
+        (NATIVE_PRODUCT_PE_COUNT < 0 && ENABLE_FULL_NATIVE_PRODUCT));
+    wire pair_mode = PAIR_CAPABLE && winograd_2d_q;
+    (* ram_style="block" *) logic [LANES*6-1:0] left_cache[0:4095];
+    logic [LANES*6-1:0] left_read;
+    logic [11:0] tile_rd,tile_wr;
+    wire [POS_W-1:0] pair_position = activation_align_position_q[0];
+    wire store_tile = pair_mode && !pair_position[2] && pair_position != last_input_position_q;
+    wire use_pair = pair_mode && pair_position[2];
+    (* ram_style="distributed" *) logic [LANES*6-1:0] prior_tile [0:MAX_GROUPS-1];
+    logic [LANES*6-1:0] previous_part, prior_factor_q;
+    logic partial_q, paired_q, deferred_q;
+    wire [LANES*6-1:0] merged_factor;
+    for (genvar l=0;l<LANES;l++) begin : g_merge_part
+        // Provider splits +11/+13 into two responses for the same row.
+        assign merged_factor[l*6+:6] = activation_align_win_spike_q[0][l*6+:6] +
+            (partial_q ? previous_part[l*6+:6] : 6'd0);
+    end
+    always_ff @(posedge clk) begin
+        if (!rst_n || clear || start_fire) partial_q <= 0;
+        else if (activation_align_valid_q[0]) begin
+            partial_q <= activation_align_component_q[0][4];
+            if (activation_align_component_q[0][4])
+                previous_part <= activation_align_win_spike_q[0];
+        end
+        if (activation_align_valid_q[0] && store_tile && !activation_align_component_q[0][4])
+            prior_tile[activation_align_group_q[0]] <= merged_factor;
+        if (activation_align_valid_q[0] && use_pair)
+            prior_factor_q <= replay_pairs ? left_read : prior_tile[activation_align_group_q[0]];
+        paired_q <= use_pair;
+        deferred_q <= store_tile;
+    end
+    // Reuse the base-zero merged values. A split +11/+13 response
+    // consumes one left tile only when the final residual arrives.
+    always_ff @(posedge clk)begin
+        if(!rst_n||clear||start_fire)begin
+            replay_pairs<=rst_n && !clear && start_replay;
+            save_pairs<=rst_n && !clear && cfg_pair_cache && cfg_output_base==0;
+            tile_rd<=0;tile_wr<=0;
+        end else begin
+            if(replay_pairs && weight_req_fire && !activation_rsp_winograd_component[4])
+                tile_rd<=tile_rd+1'b1;
+            if(save_pairs && activation_align_valid_q[0] && store_tile && !activation_align_component_q[0][4])
+                tile_wr<=tile_wr+1'b1;
+        end
+        if(save_pairs && activation_align_valid_q[0] && store_tile && !activation_align_component_q[0][4])
+            left_cache[tile_wr]<=merged_factor;
+        // Read the offered row even if credit arrives late. While stalled
+        // tile_rd holds, and only the accepted row can feed prior_factor_q.
+        if(replay_pairs && activation_rsp_valid)left_read<=left_cache[tile_rd];
+    end
+    logic pair_issue_q, defer_issue_q;
+    always_ff @(posedge clk) begin
+        pair_issue_q <= paired_q;
+        defer_issue_q <= deferred_q;
+    end
+
     assign cluster_in_valid = response_pair_fire;
     always_comb begin
         cluster_in_first = weight_replay_rsp_pe_mask &
@@ -899,9 +967,14 @@ module v5_p24_local_replay_operator #(
             (* keep = "true", equivalent_register_removal = "no", max_fanout = 64, shreg_extract = "no" *)
             logic [LOCAL_PE_COUNT-1:0] pe_issue_ce_local_q = {LOCAL_PE_COUNT{1'b1}};
 
+            (* max_fanout=12 *) logic [LANES*6-1:0] prior_local_q;
+            always_ff @(posedge clk)
+                if (activation_align_valid_q[LANE_VALID_PREFETCH_STAGE] && paired_q)
+                    prior_local_q <= activation_align_component_q[LANE_VALID_PREFETCH_STAGE][4] ?
+                                     '0 : prior_factor_q;
             always_ff @(posedge clk) begin
                 pe_issue_ce_local_q <=
-                    {LOCAL_PE_COUNT{activation_align_valid_q[LANE_VALID_PREFETCH_STAGE]}};
+                    {LOCAL_PE_COUNT{activation_align_valid_q[LANE_VALID_PREFETCH_STAGE] && !deferred_q}};
                 if (activation_align_valid_q[LANE_VALID_PREFETCH_STAGE]) begin
                     spike_local_q <= activation_align_spike_q[LANE_VALID_PREFETCH_STAGE];
                     if (ENABLE_R8_ZERO_HOLD != 0)
@@ -975,7 +1048,7 @@ module v5_p24_local_replay_operator #(
                                ((PE_BASE + LOCAL_PE_COUNT <= DUAL_PE_LIMIT) ? LOCAL_PE_COUNT : (DUAL_PE_LIMIT - PE_BASE))),
                 .ENABLE_WINOGRAD_F23(ENABLE_WINOGRAD_F23),
                 .ENABLE_F23_EXACT_EXTENSION(ENABLE_F23_EXACT_EXTENSION),
-                .ENABLE_SHARED_LANE_MASK(0),
+                .ENABLE_SHARED_LANE_MASK(PAIR_CAPABLE),
                 .PHYSICAL_PE_BASE(PE_BASE),
                 .ENABLE_R9_DSP_PAIR(ENABLE_R9_DSP_PAIR),
                 .ENABLE_R8_ZERO_HOLD(ENABLE_R8_ZERO_HOLD)
@@ -983,7 +1056,9 @@ module v5_p24_local_replay_operator #(
                 .clk(clk),
                 .rst_n(rst_n),
                 .clear(clear),
-                .in_valid(cluster_in_valid),
+                .in_valid(cluster_in_valid && !defer_issue_q),
+                .in_tile_pair(pair_issue_q),
+                .in_prior_factor(prior_local_q),
                 .in_issue_ce(pe_issue_ce_local_q),
                 .in_ready(cluster_in_ready_vec[local_cluster]),
                 .in_pe_mask(weight_replay_rsp_pe_mask[
@@ -1409,7 +1484,7 @@ module v5_p24_local_replay_operator #(
                 dual_position_q <= requested_dual;
                 dual_1grp_gap_q <= 1'b0;
                 cluster_dual_position_q <= {LOCAL_CLUSTER_COUNT{requested_dual}};
-                input_position_step_q <= requested_dual ? POS_W'(2) : requested_winograd ? (requested_w2d ? POS_W'(4) : POS_W'(2)) : POS_W'(1);
+                input_position_step_q <= start_replay ? POS_W'(8) : requested_dual ? POS_W'(2) : requested_winograd ? (requested_w2d ? POS_W'(4) : POS_W'(2)) : POS_W'(1);
                 last_input_position_q <= POS_W'(cfg_position_count -
                     (requested_dual ? POSITION_COUNT_W'(2) : requested_winograd ? (requested_w2d ? POSITION_COUNT_W'(4) : POSITION_COUNT_W'(2)) : POSITION_COUNT_W'(1)));
                 case (cfg_group_count)
@@ -1437,13 +1512,13 @@ module v5_p24_local_replay_operator #(
                     (ENABLE_ACTIVATION_ZERO_GROUP_SKIP != 0) &&
                     (cfg_group_count <= MAX_SKIP_GROUPS) &&
                     cfg_activation_zero_group_skip && !cfg_depthwise && !requested_winograd;
-                activation_request_position_q <= '0;
+                activation_request_position_q <= start_replay ? POS_W'(4) : '0;
                 activation_request_group_q <= '0;
-                weight_request_position_q <= '0;
+                weight_request_position_q <= start_replay ? POS_W'(4) : '0;
                 weight_request_group_q <= '0;
                 all_activation_requests_issued_q <= 1'b0;
                 all_weight_requests_issued_q <= 1'b0;
-                response_position_q <= '0;
+                response_position_q <= start_replay ? POS_W'(4) : '0;
                 response_group_q <= '0;
                 all_responses_joined_q <= 1'b0;
                 group_mask_loaded_q <= 1'b0;

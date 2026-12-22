@@ -34,7 +34,8 @@ module v8_p24_continuous_batch_supervisor #(
     // The production real-Q6 gate, not this parameter alone, proves cycle-exact
     // equivalence.  General campaigns leave it disabled so the result FIFO may
     // decouple retirement from the next FRONT dispatch.
-    parameter integer P82_N2_COMPAT = 0
+    parameter integer P82_N2_COMPAT = 0,
+    parameter integer ENABLE_INTER_IMAGE_PIPELINE = 1
 ) (
     input  logic clk,
     input  logic rst_n,
@@ -377,6 +378,7 @@ module v8_p24_continuous_batch_supervisor #(
     // cycle lock applies only to the frozen two-image campaign, not to N>=3
     // continuous campaigns that explicitly enable this experiment.
     assign early_prestart_enabled_c =
+        (ENABLE_INTER_IMAGE_PIPELINE != 0) &&
         (ENABLE_EARLY_CONV_PRESTART != 0) &&
         !((P82_N2_COMPAT != 0) &&
           (image_count_q == IMAGE_INDEX_W'(2)));
@@ -397,6 +399,7 @@ module v8_p24_continuous_batch_supervisor #(
          (physical_load_launches - IMAGE_INDEX_W'(1))) &&
         (prestarted_stem_release_context == ~physical_load_launches[0]);
     assign release_requests_load_c =
+        (ENABLE_INTER_IMAGE_PIPELINE != 0) &&
         (ENABLE_EARLY_LOAD_OVERLAP != 0) && release_valid_1_c &&
         release_window_c && release_order_match_c &&
         (physical_load_launches < image_count_q) &&
@@ -439,7 +442,7 @@ module v8_p24_continuous_batch_supervisor #(
         command_pair = 1'b0;
         command_prestart_next = 1'b0;
         command_next_context = ~context_q;
-        command_adopt_prestarted = (image_index_q != 0);
+        command_adopt_prestarted = (ENABLE_INTER_IMAGE_PIPELINE != 0) && (image_index_q != 0);
         (* parallel_case *) case (1'b1)
             phase_oh_q[B_CPH_FRONT]: begin end
             phase_oh_q[B_CPH_Q]: begin
@@ -482,7 +485,7 @@ module v8_p24_continuous_batch_supervisor #(
                 command_last_program = 7'd83;
                 command_logical_count = 8'd77;
                 command_expect_result = 1'b1;
-                command_prestart_next = has_next_image_c &&
+                command_prestart_next = (ENABLE_INTER_IMAGE_PIPELINE != 0) && has_next_image_c &&
                     !prestart_issued_q;
                 command_adopt_prestarted = 1'b0;
             end
@@ -560,6 +563,23 @@ module v8_p24_continuous_batch_supervisor #(
     assign result_push_c = command_done_fire_c && command_done_match_c &&
         command_result_match_c && !command_done_stage_fault_q &&
         phase_oh_q[B_CPH_SUFFIX];
+
+    // The write pointer always addresses an unowned slot unless full.
+    // On a full FIFO that slot is reusable only at pop. The validated
+    // result_push_c remains the sole publisher of a captured payload.
+    wire score_capture = command_done_stage_valid_q && phase_oh_q[B_CPH_SUFFIX] &&
+        (result_count_q!=2 || (result_ready && !protocol_fault));
+    always_ff @(posedge clk) if (score_capture) begin
+        result_classes_q[result_wr_ptr_q] <= command_done_stage_top5_classes_q;
+        result_scores_q[result_wr_ptr_q] <= command_done_stage_top5_scores_q;
+    end
+`ifdef V5_SIM_ASSERTS
+    always_ff @(posedge clk) if (rst_n && !clear && !protocol_fault) begin
+        if (result_push_c && !score_capture) $fatal(1, "SCORE_CAPTURE_MISSING");
+        if (score_capture && result_count_q!=0 && result_wr_ptr_q==result_rd_ptr_q &&
+            !result_fire_c) $fatal(1, "SCORE_CAPTURE_OVERWRITE");
+    end
+`endif
 
     assign expected_accounting_c =
         (logical_retires == expected_logical_q) &&
@@ -683,7 +703,7 @@ module v8_p24_continuous_batch_supervisor #(
                         phase_oh_d = 7'b1 << B_CPH_V;
                     end
                     phase_oh_q[B_CPH_V]: begin
-                        if (has_next_image_c) begin
+                        if ((ENABLE_INTER_IMAGE_PIPELINE != 0) && has_next_image_c) begin
                             if (ENABLE_EARLY_LOAD_OVERLAP != 0) begin
                                 if (next_image_load_completed_c) begin
                                     state_oh_d = 8'b1 << B_CBS_CMD_ISSUE;
@@ -703,8 +723,13 @@ module v8_p24_continuous_batch_supervisor #(
                     end
                     phase_oh_q[B_CPH_SUFFIX]: begin
                         if (has_next_image_c) begin
-                            state_oh_d = 8'b1 << B_CBS_CMD_ISSUE;
-                            phase_oh_d = 7'b1 << B_CPH_FRONT;
+                            if (ENABLE_INTER_IMAGE_PIPELINE != 0) begin
+                                state_oh_d = 8'b1 << B_CBS_CMD_ISSUE;
+                                phase_oh_d = 7'b1 << B_CPH_FRONT;
+                            end else begin
+                                state_oh_d = 8'b1 << B_CBS_LOAD_ISSUE;
+                                phase_oh_d = 7'b1 << B_CPH_LOAD_CURRENT;
+                            end
                         end else begin
                             state_oh_d = 8'b1 << B_CBS_DRAIN;
                         end
@@ -813,8 +838,6 @@ module v8_p24_continuous_batch_supervisor #(
                 result_tag_q[slot] <= '0;
                 result_image_index_q[slot] <= '0;
                 result_context_q[slot] <= 1'b0;
-                result_classes_q[slot] <= '0;
-                result_scores_q[slot] <= '0;
             end
         end else if (clear) begin
             // Generation history and rejected-event counters are lifetime
@@ -884,10 +907,6 @@ module v8_p24_continuous_batch_supervisor #(
                     command_done_stage_image_index_q;
                 result_context_q[result_wr_ptr_q] <=
                     command_done_stage_result_context_q;
-                result_classes_q[result_wr_ptr_q] <=
-                    command_done_stage_top5_classes_q;
-                result_scores_q[result_wr_ptr_q] <=
-                    command_done_stage_top5_scores_q;
                 result_wr_ptr_q <= ~result_wr_ptr_q;
             end
             if (result_fire_c) begin
@@ -932,7 +951,7 @@ module v8_p24_continuous_batch_supervisor #(
                         p4_completions <= p4_completions + 8'd1;
                     (* parallel_case *) case (1'b1)
                         phase_oh_q[B_CPH_FRONT]: begin
-                            if ((ENABLE_EARLY_LOAD_OVERLAP != 0) &&
+                            if ((ENABLE_INTER_IMAGE_PIPELINE != 0) && (ENABLE_EARLY_LOAD_OVERLAP != 0) &&
                                 has_next_image_c &&
                                 !next_image_load_launched_after_fire_c)
                                 early_load_issue_q <= 1'b1;

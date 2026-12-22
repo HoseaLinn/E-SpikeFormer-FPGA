@@ -1,16 +1,8 @@
-# Deterministic Clock-Locked Batch C++ ECO Closure Engine (~25-35 min total)
-# Empirically proven Vivado 2025.1 invariants:
-# 1. Interactive `route_design -pins` NEVER maps BEL pins on moved/cloned LUTs (Route 35-350) -> ZERO interactive loops!
-# 2. Batch `route_design -eco` maps 100% of `place_cell` LUT BEL pins with 0 errors (~8 min), AND setting
-#    `IS_ROUTE_FIXED 1` on all BUFGCE/BUFG_PS global clock nets + omitting `-clock_opt` prevents
-#    `Phase 2.3 Global Clock Net Routing` from wiping out calibrated post-route clock skew!
-# 3. Pass 1: Clock-locked external-pin ripup + `route_design -eco` (+0.045 / +0.075ns).
-# 4. Pass 2: Clock-locked near-midpoint (`r<=6`, `<=6` cells/SLICE) surgical clones + `route_design -eco` (+0.022 / +0.040ns).
-# 5. Pass 3: Millisecond early-abort guard + strict 0.000ns signoff + bitstream generation.
-
+# Post-route timing optimization. All candidates must pass full timing,
+# connectivity, routing and DRC checks before a bitstream is generated.
 set flow_dir  [file normalize [file dirname [info script]]]
 set repo_root [file normalize [file join $flow_dir ../../..]]
-set round_tag [expr {[info exists ::env(SPK_ROUND_TAG)] ? $::env(SPK_ROUND_TAG) : "r5_26111801"}]
+set round_tag [expr {[info exists ::env(SPK_ROUND_TAG)] ? $::env(SPK_ROUND_TAG) : "zcu102_300mhz"}]
 set output    [expr {[info exists ::env(SPK_OUT_DIR)]   ? $::env(SPK_OUT_DIR)   : "$repo_root/local_builds/$round_tag"}]
 set src_dcp   [expr {[info exists ::env(SPK_SRC_DCP)]   ? $::env(SPK_SRC_DCP)   : "$output/best_14eps_${round_tag}.dcp"}]
 set best_dcp  "$output/best_fast_closed_${round_tag}.dcp"
@@ -170,12 +162,16 @@ proc spk_fast_global_metrics {} {
     set hp [lindex [get_timing_paths -max_paths 1 -hold] 0]
     set wns [get_property SLACK $sp]
     set whs [get_property SLACK $hp]
-    set fail_paths [get_timing_paths -max_paths 250 -nworst 1 -slack_lesser_than 0.0 -setup]
+    set fail_paths [get_timing_paths -max_paths 4096 -nworst 1 -slack_lesser_than 0.0 -setup]
     set fail_eps [llength $fail_paths]
     set tns 0.0
+    set dump [open [file join $::output paths.tsv] w]
+    puts $dump "slack_ns\tstart\tend"
     foreach fp $fail_paths {
+        puts $dump "[get_property SLACK $fp]\t[get_property STARTPOINT_PIN $fp]\t[get_property ENDPOINT_PIN $fp]"
         set tns [expr {$tns + [get_property SLACK $fp]}]
     }
+    close $dump
     set hold_eps [llength [get_timing_paths -max_paths 30 -nworst 1 -slack_lesser_than 0.0 -hold]]
     return [list $wns $whs $fail_eps $hold_eps $tns]
 }
@@ -235,7 +231,12 @@ proc spk_update_best {dcp_path out_dir wns whs sfail hfail tns best_wns_var best
     if {$is_closed && !$bclosed} {
         set better 1
     } elseif {$is_closed == $bclosed} {
-        if {$wns > $bwns + 0.0005} {
+        # While failures are widespread, follow major improvements in both
+        # TNS and endpoint count. Bound the WNS penalty and preserve hold.
+        if {$bsfail > 80 && $sfail < 0.70*$bsfail && $tns > 0.75*$btns &&
+            $wns >= $bwns - 0.040 && $wns >= -0.240} {
+            set better 1
+        } elseif {$wns > $bwns + 0.0005 && ($bsfail <= 80 || $sfail <= 1.20*$bsfail)} {
             set better 1
         } elseif {abs($wns - $bwns) <= 0.0005 && ($sfail < $bsfail || $tns > $btns + 0.002)} {
             set better 1
@@ -274,7 +275,7 @@ proc spk_clear_dt_hierarchy {cell_obj} {
 }
 
 proc spk_unlock_critical_cones {slk_thresh clear_lock} {
-    set cpaths [get_timing_paths -max_paths 250 -nworst 4 -slack_lesser_than $slk_thresh -setup]
+    set cpaths [get_timing_paths -max_paths 2400 -nworst 4 -slack_lesser_than $slk_thresh -setup]
     set seen_c [dict create]
     foreach cp $cpaths {
         foreach pp [get_pins -quiet -of_objects $cp] {
@@ -341,7 +342,7 @@ proc spk_resolve_modifiable_in_pin {lp} {
 }
 
 proc spk_collect_external_failing_pins {} {
-    set fpaths [get_timing_paths -max_paths 40 -nworst 2 -slack_lesser_than 0.0 -setup]
+    set fpaths [get_timing_paths -max_paths 2400 -nworst 1 -slack_lesser_than 0.0 -setup]
     set res {}
     foreach fp $fpaths {
         foreach pp [get_pins -quiet -of_objects $fp] {
@@ -368,7 +369,20 @@ proc spk_collect_external_failing_pins {} {
     return [lsort -unique $res]
 }
 
+proc spk_reroute {} {
+    if {[info exists ::env(SPK_PRESERVE)]} {
+        route_design -preserve -directive AggressiveExplore -tns_cleanup
+    } else {
+        route_design -eco
+    }
+}
+# Avoid reusing clone names after a restart.
 set ::spk_clone_uid 0
+foreach c [get_cells -quiet -hierarchical -filter {NAME =~ "*/eco_cl_lut_*"}] {
+    if {[regexp {eco_cl_lut_([0-9]+)$} $c -> id] && $id > $::spk_clone_uid} {
+        set ::spk_clone_uid $id
+    }
+}
 set ::spk_fresh_clones [dict create]
 
 proc spk_score_clone_candidate {orig_lut crit_in_pin raw_target_sink max_sinks} {
@@ -620,7 +634,10 @@ proc spk_stage_near_midpoint_clone {orig_lut crit_in_pin raw_target_sink alpha m
     set orig_out_rnet [spk_get_root_net $opin]
     set all_loads_moved [expr {[llength $sink_items] >= [llength $all_loads]}]
 
-    catch {route_design -unroute -pins $sink_mpins}
+    if {[catch {route_design -unroute -pins $sink_mpins} msg]} {
+        puts "SKIP_CLONE: cannot unroute target pins $msg"
+        return 0
+    }
 
     set cobj [create_cell -reference $lref $clone_c]
     if {[llength $cobj] != 1} { set cobj [spk_exact_cell $clone_c] }
@@ -680,6 +697,37 @@ set best_sfail $sfail
 set best_closed [expr {$wns_true >= 0.0 && $sfail == 0 && $whs_true >= 0.0 && $hfail == 0}]
 file copy -force $src_dcp $best_dcp
 
+if {!$best_closed && [info exists ::env(SPK_LOCAL_OPT)]} {
+    set n 0
+    foreach opts {
+        {-directive ExploreWithHoldFix}
+        {-directive AggressiveExplore}
+        {-critical_pin_opt -placement_opt -routing_opt -critical_cell_opt -restruct_opt}
+        {-clock_opt}
+        {-directive ExploreWithHoldFix}
+        {-directive AlternateReplication}
+        {-directive AggressiveFanoutOpt}
+        {-directive Explore}
+        {-directive AggressiveExplore}
+    } {
+        if {$best_closed} {break}
+        incr n
+        if {$wns_true < $best_wns - 0.010 || $sfail > $best_sfail + 8 || $whs_true < 0} {
+            close_design
+            open_checkpoint $best_dcp
+            set main_clk [get_clocks clk_out1_zcu102_system_clock_gen_0]
+            set_clock_uncertainty -setup 0.0 $main_clk
+        }
+        if {$n == 3} {spk_unlock_critical_cones 0.000 0}
+        if {[catch {phys_opt_design {*}$opts} emsg]} {puts "OPT_SKIP $opts $emsg"}
+        lassign [spk_report_wns_tns "LOCAL_${n}"] wns_true whs_true sfail hfail tns_true
+        if {[spk_update_best $best_dcp $output $wns_true $whs_true $sfail $hfail $tns_true best_wns best_tns best_sfail best_closed] || $n == 1} {
+            file copy -force "$output/paths.tsv" "$output/local_${n}.tsv"
+            report_timing -max_paths 200 -nworst 1 -setup -file "$output/local_${n}.rpt"
+        }
+    }
+}
+
 # ===========================================================================
 # PASS 1: CLOCK-LOCKED EXTERNAL-PIN RIPUP + BATCH `route_design -eco` (ZERO NETLIST EDITS, ~12 MIN)
 # ===========================================================================
@@ -698,7 +746,11 @@ if {!$best_closed && $best_wns >= -0.320} {
             lassign [spk_report_wns_tns "RESTORED_PRE_${etag}"] wns_true whs_true sfail hfail tns_true
         }
 
-        spk_unlock_critical_cones 0.012 1
+        if {[info exists ::env(SPK_PRESERVE)]} {
+            spk_unlock_critical_cones 0.0 0
+        } else {
+            spk_unlock_critical_cones 0.012 1
+        }
         spk_set_global_clocks_fixed 1
         set ext_pins [spk_collect_external_failing_pins]
         puts "=== PASS 1 ($etag): UNROUTING [llength $ext_pins] EXTERNAL PINS ON $sfail ENDPOINTS (+${emargin}ns, CLOCKS FIXED) ==="
@@ -706,7 +758,7 @@ if {!$best_closed && $best_wns >= -0.320} {
             catch {route_design -unroute -pins $ext_pins}
             set_param general.maxThreads 4
             set_clock_uncertainty -setup $emargin $main_clk
-            catch {route_design -eco}
+            catch {spk_reroute}
             set_param general.maxThreads $max_thr
             # OMIT -clock_opt so calibrated global clock skew stays 100% intact!
             catch {phys_opt_design -retime -placement_opt -routing_opt -restruct_opt -critical_cell_opt -critical_pin_opt}
@@ -815,7 +867,7 @@ if {!$best_closed && $best_wns >= -0.320} {
 
         set_param general.maxThreads 4
         set_clock_uncertainty -setup $eco_margin $main_clk
-        if {[catch {route_design -eco} rerr]} {
+        if {[catch {spk_reroute} rerr]} {
             puts "  \[ECO_WARN\] $wtag: $rerr"
         }
         set_param general.maxThreads $max_thr
@@ -853,7 +905,7 @@ if {!$best_closed && $best_wns >= -0.100 && $best_sfail <= 35} {
         set_param general.maxThreads 4
         set_clock_uncertainty -setup 0.060 $main_clk
         catch {route_design -pins $ext_pins -delay}
-        catch {route_design -eco}
+        catch {spk_reroute}
         set_param general.maxThreads $max_thr
         catch {phys_opt_design -retime -placement_opt -routing_opt -restruct_opt -critical_cell_opt -critical_pin_opt}
         set_clock_uncertainty -setup 0.0 $main_clk
@@ -891,6 +943,10 @@ if {[file isfile $best_dcp] && ($best_closed || $best_wns > -0.016 || $best_sfai
 # MILLISECOND EARLY-ABORT GUARD: Never waste 15 minutes on reports if WNS < 0.000ns!
 if {$wns_true < 0.0 || $sfail > 0 || $whs_true < 0.0 || $hfail > 0} {
     spk_dump_remaining_setup "FAST_ABORT_BEFORE_REPORTS"
+    report_timing_summary -report_unconstrained -check_timing_verbose -file "$output/failed_timing.rpt"
+    report_utilization -file "$output/failed_utilization.rpt"
+    report_route_status -file "$output/failed_route.rpt"
+    report_power -file "$output/failed_power.rpt"
     error "FAST_ABORT_BEFORE_REPORTS: WNS=$wns_true SETUP_FAIL=$sfail WHS=$whs_true HOLD_FAIL=$hfail (best saved to $best_dcp)"
 }
 
@@ -957,10 +1013,23 @@ set ce_hold_paths [get_timing_paths -to $sub_ce_pins_chk -max_paths 32 -nworst 8
 set ce_min_setup [get_property SLACK [lindex $ce_setup_paths 0]]
 set ce_min_hold [get_property SLACK [lindex $ce_hold_paths 0]]
 puts "BUFGCE_CE_AUDIT setup_paths=[llength $ce_setup_paths] min_setup=$ce_min_setup hold_paths=[llength $ce_hold_paths] min_hold=$ce_min_hold"
+if {[llength $sub_ce_pins_chk] != 6} {error "Missing clock-enable paths"}
+foreach pin $sub_ce_pins_chk {
+    foreach mode {-setup -hold} {
+        set path [get_timing_paths -to $pin -max_paths 1 $mode]
+        if {[llength $path]!=1 || [get_property SLACK $path]<0} {error "CE violation or uncovered pin $pin"}
+    }
+}
 if {$ce_min_setup < 0.0 || $ce_min_hold < 0.0} {
     error "BUFGCE CE timing violation: setup=$ce_min_setup hold=$ce_min_hold"
 }
 
+set dsps [llength [get_cells -hierarchical -filter {REF_NAME == DSP48E2}]]
+# 744 Conv + 84 Stem + 504 Transformer + 14 auxiliary = 1,346 DSP48E2.
+set minimum_dsps 1332
+set maximum_dsps 1350
+if {$dsps > $maximum_dsps || $dsps < $minimum_dsps} {error "Unexpected DSP count: $dsps"}
+if {abs([get_property PERIOD $main_clk] - 3.333333333) > 0.002} {error "Wrong core frequency"}
 write_bitstream -force "$output/spikformer_300mhz_${round_tag}.bit"
 puts "ROUND_${round_tag}_BITSTREAM_READY $output/spikformer_300mhz_${round_tag}.bit"
 close_design

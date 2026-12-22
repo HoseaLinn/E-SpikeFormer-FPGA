@@ -29,7 +29,7 @@ module v5_p24_production_axi_lite_top #(
     // Existing runtime algorithm hints remain gated by compile capabilities.
     parameter integer ENABLE_DEDICATED_TF_DIRECT_ONLY = 0,
     // Exact registered product mapping; no extra arithmetic pipeline stage.
-    parameter integer ENABLE_FULL_NATIVE_CONV_PRODUCT = 0,
+    parameter integer ENABLE_FULL_NATIVE_CONV_PRODUCT = 1,
     // -1 preserves the selected legacy half/full mapping.
     parameter integer CONV_NATIVE_PRODUCT_PE_COUNT = -1,
     parameter integer TF_PRIVATE_SPATIAL_LANES = 2,
@@ -49,7 +49,11 @@ module v5_p24_production_axi_lite_top #(
     // Experimental continuous-batch scheduler policy.  Keep the reusable
     // board shell fail-safe and release-compatible unless a build explicitly
     // opts in; this setting is recorded in build manifests, not the ABI word.
-    parameter integer ENABLE_EARLY_CONV_PRESTART = 0,
+    parameter integer ENABLE_EARLY_CONV_PRESTART = 1,
+    parameter integer ENABLE_INTER_IMAGE_PIPELINE = 1,
+    parameter integer STATIC_SHARED_ARRAY = 1,
+    parameter integer ENABLE_WINOGRAD_F23 = 1,
+    parameter integer ENABLE_CONV_DUAL_POSITION = 1,
     // Standalone users retain the historical pipeline-owner telemetry by
     // default.  The production BD wrapper explicitly disables it and uses
     // this shell's physical HP0 counters for the board-visible ABI instead.
@@ -58,8 +62,8 @@ module v5_p24_production_axi_lite_top #(
     parameter integer ENABLE_R7_COARSE_CLOCK_GATING = 0,
     parameter integer ENABLE_R8_TF_ZERO_ISOLATION = 0,
     parameter integer ENABLE_R7_POSTPROCESS_HOLD = 0,
-    parameter integer ENABLE_R9_DSP_PAIR = 0,
-    parameter integer ENABLE_R8_ZERO_HOLD = 0
+    parameter integer ENABLE_R9_DSP_PAIR = 1,
+    parameter integer ENABLE_R8_ZERO_HOLD = 1
 )(
     input  logic clk,
     input  logic rst_n,
@@ -2675,6 +2679,10 @@ module v5_p24_production_axi_lite_top #(
             ENABLE_G2_G4_COVERSIONED_SUPPORT),
         .ENABLE_OP05_P24P8_E32(ENABLE_OP05_P24P8_E32),
         .ENABLE_EARLY_CONV_PRESTART(ENABLE_EARLY_CONV_PRESTART),
+        .ENABLE_INTER_IMAGE_PIPELINE(ENABLE_INTER_IMAGE_PIPELINE),
+        .STATIC_SHARED_ARRAY(STATIC_SHARED_ARRAY),
+        .ENABLE_WINOGRAD_F23(ENABLE_WINOGRAD_F23),
+        .ENABLE_CONV_DUAL_POSITION(ENABLE_CONV_DUAL_POSITION),
         .ENABLE_HP0_TELEMETRY(ENABLE_HP0_TELEMETRY),
         .HP0_MAX_OUTSTANDING_BURSTS(HP0_MAX_OUTSTANDING_BURSTS)
     ) u_pipeline (

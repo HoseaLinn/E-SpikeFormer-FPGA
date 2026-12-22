@@ -4,10 +4,10 @@ set_input_jitter $roots 0.200
 foreach c $roots {if {abs([get_property INPUT_JITTER $c]-0.200)>0.0001} {error "Input jitter not applied"}}
 puts "ZCU102_INPUT_JITTER_NATIVE_PASS ns=0.200"
 
-# Phase 2 parallel BUFGCE clock-tree rewiring, balanced CLOCK_DELAY_GROUP, and negedge CE MCP:
+# Phase 2 parallel BUFGCE clock-tree rewiring, balanced CLOCK_DELAY_GROUP, and delayed CE checks:
 # Rewire all 6 active sub-engine BUFGCE inputs from cascaded clkout1_buf/O directly to MMCM CLKOUT0 net
 # in parallel with clkout1_buf, lock all 7 parallel BUFGCE outputs into CLOCK_DELAY_GROUP
-# spk_300mhz_grp at USER_CLOCK_ROOT X1Y3, and apply deterministic 2-cycle setup MCP from
+# spk_300mhz_grp at USER_CLOCK_ROOT X1Y3, and check the paths from
 # falling-edge *_clk_en_neg_q_reg FFs to BUFGCE/CE pins.
 set mmcm_pin [get_pins -quiet zcu102_system_i/clock_gen/inst/mmcme4_adv_inst/CLKOUT0]
 if {[llength $mmcm_pin] != 1} {
@@ -63,8 +63,8 @@ if {[llength $ce_neg_ffs] != [llength $sub_bufgs]} {
     error "Expected [llength $sub_bufgs] falling-edge BUFGCE CE registers, found [llength $ce_neg_ffs]: $ce_neg_ffs"
 }
 set sub_ce_pins [get_pins -quiet -of_objects $sub_bufgs -filter {REF_PIN_NAME == CE}]
-set_multicycle_path 2 -setup -from $ce_neg_ffs -to $sub_ce_pins
-puts "PHASE2_PARALLEL_BUFGCE_PASS nets=$all_clk_nets ce_mcp_count=[llength $ce_neg_ffs]"
+source "$::env(SPK_REPO_ROOT)/scripts/zcu102/round_flow/enable_timing.tcl"
+puts "PHASE2_PARALLEL_BUFGCE_PASS nets=$all_clk_nets ce_mcp_count=6"
 
 # Phase 2/6 lossless SDP BRAM write-port enable promotion (including 72-bit RAMB36E2 & 36-bit RAMB18E2 SDP Port B):
 set promoted_a 0

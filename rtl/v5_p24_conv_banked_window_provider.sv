@@ -182,6 +182,7 @@ endmodule
 // II=1 without response backpressure.
 // No AXI/DDR request interface exists in this block.
 module v5_p24_conv_banked_window_provider #(
+    parameter bit EXCLUSIVE_LOAD_PHASE = 0,
     parameter integer PE_COUNT = 24,
     parameter integer LANES = 32,
     // Horizontal integer F(2,3), opt-in and inert for legacy instances.
@@ -305,6 +306,7 @@ module v5_p24_conv_banked_window_provider #(
     // Full-record initialization path used when a new resident input tile or
     // halo stripe is loaded into this bank set.
     input  logic load_valid,
+    input  tri0 load_phase_active,
     output logic load_ready,
     input  logic [15:0] load_row,
     input  logic [15:0] load_column,
@@ -776,6 +778,21 @@ module v5_p24_conv_banked_window_provider #(
     logic [3:0] vertical_component_q;
     logic [2:0] vertical_channel_block_q;
     logic vertical_last_q,vertical_prefill_q;
+    // R11. Cache the second tile of each complete pair at output base 0.
+    // The first tile is stored near the consumers. Each replay consumes one
+    // entry per group, independent of residual splits at the response port.
+    wire cfg_pair_cache = ENABLE_WINOGRAD_F23 && cfg_winograd_f23 &&
+        (cfg_position_count[2:0]==0) && ((cfg_group_count==8 && cfg_position_count<=4096) ||
+        (cfg_group_count==16 && cfg_position_count<=2048) ||
+        (cfg_group_count==32 && cfg_position_count<=1024));
+    logic replay_pairs,save_pairs;
+    logic [11:0] tile_rd,tile_wr;
+    logic tile_pending;
+    logic [POS_W-1:0] tile_pos;
+    logic [GROUP_ADDR_W-1:0] tile_group;
+    logic tile_last;
+    localparam integer TILE_BITS=LANES*7+4;
+    logic [TILE_BITS-1:0] right_read;
     logic factor_valid_q,factor_ready,slot_response_ready;
     (* shreg_extract="no" *) logic [LANES*6-1:0] factor_data_q;
     logic [POS_W-1:0] factor_position_q;
@@ -792,9 +809,12 @@ module v5_p24_conv_banked_window_provider #(
     // Two non-fall-through response slots terminate the external READY cone.
     // Upstream capacity depends only on registered occupancy. Last/depthwise
     // travel with the complete packet; quiescence includes queued responses.
+    // The DW25 lane mask is the outer product of 24 PE bits and
+    // 25 valid taps. Carry just these through both registered slots.
+    localparam integer RESPONSE_MASK_W = DW_TAPS_PER_PE == 25 ? 49 : PE_COUNT*LANES;
     localparam integer RESPONSE_QUEUE_W = 2 + POS_W + GROUP_ADDR_W +
         LANES*3 + LANES*6 + 5 + LANES +
-        PE_COUNT*DW_TAPS_PER_PE*3 + PE_COUNT*LANES;
+        PE_COUNT*DW_TAPS_PER_PE*3 + RESPONSE_MASK_W;
     (* ram_style="registers" *)
     logic [RESPONSE_QUEUE_W-1:0] response_queue_data [0:1];
     logic [1:0] response_queue_count_q;
@@ -811,7 +831,7 @@ module v5_p24_conv_banked_window_provider #(
         logic [4:0] component;
         logic [LANES-1:0] lane_valid;
         logic [PE_COUNT*DW_TAPS_PER_PE*3-1:0] dw_spike;
-        logic [PE_COUNT*LANES-1:0] pe_lane_valid;
+        logic [RESPONSE_MASK_W-1:0] pe_lane_valid;
     } response_packet_t;
     response_packet_t response_ingress_payload;
 
@@ -1053,6 +1073,10 @@ module v5_p24_conv_banked_window_provider #(
     logic write_cmd_is_batch_q;
     logic write_cmd_is_generation_q;
     logic [15:0] write_cmd_row_q;
+    // Register the row displacement at W0, separately from the W1
+    // product and absolute-address limit. Keep the original 21-bit wrap
+    // on illegal coordinates as well as the independent bounds check.
+    (* use_dsp="no" *) logic [20:0] write_cmd_offset_q;
     logic [15:0] write_cmd_column_q;
     logic [CHANNEL_W-1:0] write_cmd_channel_tile_q;
     logic [CHANNEL_W-1:0] write_cmd_channel_base_q;
@@ -1780,6 +1804,7 @@ module v5_p24_conv_banked_window_provider #(
     logic [GROUP_ADDR_W-1:0] dw25_rsp_group;
     logic [24*25*3-1:0] dw25_rsp_data;
     logic [24*32-1:0] dw25_rsp_mask;
+    wire [48:0] dw25_mask_fields;
     logic [15:0] dw25_rd_en;
     logic [16*BANK_ADDR_W-1:0] dw25_rd_addr;
     wire [16*72-1:0] dw25_rd_data;
@@ -1809,7 +1834,7 @@ module v5_p24_conv_banked_window_provider #(
             .req_ready(dw25_req_ready),.req_position(req_position),.req_group(req_group),
             .rsp_valid(dw25_rsp_valid),.rsp_ready(response_ingress_ready && dw25_mode),
             .rsp_position(dw25_rsp_position),.rsp_group(dw25_rsp_group),
-            .rsp_data(dw25_rsp_data),.rsp_mask(dw25_rsp_mask),.rsp_last(dw25_rsp_last),
+            .rsp_data(dw25_rsp_data),.rsp_mask(dw25_rsp_mask),.rsp_mask_fields(dw25_mask_fields),.rsp_last(dw25_rsp_last),
             .busy(dw25_busy),.done(),.fault(dw25_fault),
             .bank_rd_en(dw25_rd_en),.bank_rd_addr(dw25_rd_addr),
             .bank_rd_data(dw25_rd_data),.physical_read_count(dw25_read_count));
@@ -1817,7 +1842,7 @@ module v5_p24_conv_banked_window_provider #(
         assign dw25_busy=0;assign dw25_fault=0;assign dw25_req_ready=0;
         assign dw25_rsp_valid=0;assign dw25_rsp_last=0;
         assign dw25_rsp_position='0;assign dw25_rsp_group='0;
-        assign dw25_rsp_data='0;assign dw25_rsp_mask='0;
+        assign dw25_rsp_data='0;assign dw25_rsp_mask='0;assign dw25_mask_fields='0;
         assign dw25_rd_en='0;assign dw25_rd_addr='0;assign dw25_read_count=0;
         assign dw25_rd_data='0;
     end endgenerate
@@ -2046,6 +2071,16 @@ module v5_p24_conv_banked_window_provider #(
                                         row_stage_ready;
     assign context_stage_ready = !context_valid_q ||
                                  row_coordinate_stage_ready;
+    // In the Conv controller, loads are possible only in the registered
+    // PRELOAD / PROMOTE phases. Block reads for that entire phase so the
+    // upstream stream VALID and its reset cone never drive the read counters.
+    wire load_blocks_read = EXCLUSIVE_LOAD_PHASE ? load_phase_active : load_valid;
+`ifdef V5_SIM_ASSERTS
+    always_ff @(posedge clk) if (rst_n && !clear && EXCLUSIVE_LOAD_PHASE) begin
+        if (load_valid && !load_phase_active) $fatal(1,"LOAD_OUTSIDE_LOAD_PHASE");
+        if (req_valid && load_phase_active) $fatal(1,"READ_DURING_LOAD_PHASE");
+    end
+`endif
     wire request_accept_common_no_clear_c =
                        configured_q && !fault_q &&
                        !all_requests_accepted_q &&
@@ -2057,7 +2092,7 @@ module v5_p24_conv_banked_window_provider #(
                           write_calc_is_generation_q) &&
                          (!write_commit_valid_q ||
                           write_commit_is_generation_q))) &&
-                       !load_valid && !batch_write_valid &&
+                       !load_blocks_read && !batch_write_valid &&
                        (req_position == expected_position_q) &&
                        (req_group >= expected_group_q) &&
                        (req_group < group_count_q);
@@ -2074,7 +2109,7 @@ module v5_p24_conv_banked_window_provider #(
     assign request_accept_dw25_base = rst_n && !clear_ready_c && request_accept_common_no_clear_c;
     wire request_accept_no_clear_c =
                        request_accept_common_no_clear_c &&
-                       (dw25_mode || context_stage_ready);
+                       (replay_pairs ? (!tile_pending || factor_ready) : (dw25_mode || context_stage_ready));
     assign request_accept_base = rst_n && !clear_ready_c && request_accept_no_clear_c;
 `ifdef V5_SIM_ASSERTS
     // A configured DW25 generation starts only after all legacy tokens have
@@ -2084,8 +2119,8 @@ module v5_p24_conv_banked_window_provider #(
         if(context_valid_q || !context_stage_ready || winograd_2d_q)
             $fatal(1,"DW25_LEGACY_READY_INVARIANT");
 `endif
-    assign req_ready = request_accept_base && (dw25_mode ? dw25_req_ready : (!winograd_2d_q || prefill_done_q));
-    assign prefill_fire = request_accept_base && req_valid && winograd_2d_q && !prefill_done_q;
+    assign req_ready = request_accept_base && (dw25_mode ? dw25_req_ready : (!winograd_2d_q || prefill_done_q || replay_pairs));
+    assign prefill_fire = request_accept_base && req_valid && winograd_2d_q && !prefill_done_q && !replay_pairs;
     assign req_fire = req_valid && req_ready;
     // A raw command is issued at the physical bank boundary one cycle after
     // its handshake.  Hold a coincident normal plan for that beat so the
@@ -2172,6 +2207,8 @@ module v5_p24_conv_banked_window_provider #(
     // Keep clear/reset out of the 11-stage pipeline ready chain; every stage
     // valid token resets synchronously on !rst_n || clear, and queue admission
     // itself remains gated by rst_n && !clear.
+    // Keep fault/freeze and external ready off BRAM ENARDEN. A second
+    // registered slot absorbs one late stall without losing one-beat II.
     assign response_ingress_ready = (response_queue_count_q != 2);
     assign response_queue_push = rst_n && !clear &&
                                  response_ingress_valid && response_ingress_ready;
@@ -2193,11 +2230,27 @@ module v5_p24_conv_banked_window_provider #(
     assign response_ingress_payload.dw_spike =
         (DW_TAPS_PER_PE == 25) ? dw25_rsp_data : rsp_dw_spike_q;
     assign response_ingress_payload.pe_lane_valid =
-        (DW_TAPS_PER_PE == 25) ? dw25_rsp_mask : rsp_dw_valid_q;
+        (DW_TAPS_PER_PE == 25) ? RESPONSE_MASK_W'(dw25_mask_fields) :
+                                 RESPONSE_MASK_W'(rsp_dw_valid_q);
+    wire [RESPONSE_MASK_W-1:0] mask_head;
+    generate if (DW_TAPS_PER_PE == 25) begin:g_dw25_mask
+        for(genvar p=0;p<24;p++) begin:g_pe
+            assign activation_rsp_pe_lane_valid[32*p+:32] =
+                {7'b0,mask_head[24:0] & {25{mask_head[25+p]}}};
+`ifdef V5_SIM_ASSERTS
+            always_ff @(posedge clk) if (rst_n && !clear && dw25_rsp_valid && dw25_mode)
+                assert(dw25_rsp_mask[32*p+:32] ===
+                    {7'b0,dw25_mask_fields[24:0] & {25{dw25_mask_fields[25+p]}}})
+                    else $fatal(1,"DW25_MASK_FACTORIZATION");
+`endif
+        end
+    end else begin:g_full_mask
+        assign activation_rsp_pe_lane_valid=mask_head;
+    end endgenerate
     assign {response_head_last, rsp_depthwise, rsp_position, rsp_group,
         activation_rsp_spike, activation_rsp_winograd_spike,
         activation_rsp_winograd_component, activation_rsp_lane_valid,
-        activation_rsp_dw_spike, activation_rsp_pe_lane_valid} =
+        activation_rsp_dw_spike, mask_head} =
             response_queue_data[response_queue_read_q];
     always_ff @(posedge clk) begin
         if (!rst_n || clear) begin
@@ -2221,6 +2274,10 @@ module v5_p24_conv_banked_window_provider #(
 `ifdef V5_SIM_ASSERTS
     always @(posedge clk) if (rst_n && !clear && (response_queue_count_q > 2))
         $fatal(1, "CONV_RESPONSE_QUEUE_OVERFLOW");
+    wire [RESPONSE_QUEUE_W-1:0] sim_visible_packet=response_queue_data[response_queue_read_q];
+    assert property (@(posedge clk) disable iff (!rst_n || clear)
+        rsp_valid && !rsp_ready |=> rsp_valid && $stable(sim_visible_packet))
+        else $fatal(1,"CONV_RESPONSE_UNSTABLE");
 `endif
     assign request_position_step = winograd_f23_q ?
         (winograd_2d_q ? POSITION_COUNT_W'(4) : POSITION_COUNT_W'(2)) :
@@ -3500,9 +3557,7 @@ module v5_p24_conv_banked_window_provider #(
         write_cmd_within = 21'(pixel_record_base(
             write_cmd_column_q, write_cmd_records_per_pixel_q) +
             write_cmd_channel_tile_q);
-        write_cmd_row_product = 21'(
-            (write_cmd_row_q - write_cmd_row_base_q) *
-            write_cmd_row_blocks_q);
+        write_cmd_row_product = 21'(write_cmd_offset_q * write_cmd_row_blocks_q);
         write_cmd_row_skew = 4'(
             (write_cmd_row_q << 3) - write_cmd_row_q);
         write_calc_selected_bank = 4'(
@@ -3830,6 +3885,28 @@ module v5_p24_conv_banked_window_provider #(
         end
     end
 
+    // Read both column operands alongside the incoming vertical token.
+    // A simultaneous retire to this block writes one of A or B. Forward
+    // that value so back-to-back components see the post-retire contents.
+    // C16 retains its independent lane packing and column-zero taps.
+    logic [LANES*5-1:0] horizontal_a_q, horizontal_b_q;
+    wire forward_column = vertical_valid_q && winograd_2d_q && !mode_c16_q &&
+                          (slot_channel_block == vertical_channel_block_q);
+    wire retire_b = vertical_prefill_q || vertical_component_q[0];
+    always_ff @(posedge clk) begin
+        if (vertical_ready && winograd_f23_q && slot_pending_q && winograd_2d_q && !mode_c16_q) begin
+            horizontal_a_q <= (forward_column && !retire_b) ? vertical_data_q : column_a[slot_channel_block];
+            horizontal_b_q <= (forward_column &&  retire_b) ? vertical_data_q : column_b[slot_channel_block];
+        end
+    end
+`ifdef V5_SIM_ASSERTS
+    always_ff @(posedge clk)
+        if (rst_n && !clear && vertical_valid_q && winograd_2d_q && !mode_c16_q &&
+            (horizontal_a_q !== column_a[vertical_channel_block_q] ||
+             horizontal_b_q !== column_b[vertical_channel_block_q]))
+            $fatal(1, "R16P_HORIZONTAL_PREFETCH_MISMATCH");
+`endif
+
     always_comb begin : horizontal_from_registered_vertical
         logic signed [5:0] operand_a,operand_b;
         logic subtract;
@@ -3839,13 +3916,13 @@ module v5_p24_conv_banked_window_provider #(
         for(integer lane=0;lane<LANES;lane=lane+1) begin
             assembled_winograd_spike[lane*6+:6]=6'($signed(vertical_data_q[lane*5+:5]));
             if(winograd_2d_q) begin
-                operand_a=6'($signed(column_b[vertical_channel_block_q][lane*5+:5]));
-                operand_b=6'($signed(column_a[vertical_channel_block_q][lane*5+:5]));
+                operand_a=6'($signed(horizontal_b_q[lane*5+:5]));
+                operand_b=6'($signed(horizontal_a_q[lane*5+:5]));
                 subtract=1;
                 case(vertical_component_q[1:0])
                     0:operand_b=6'($signed(vertical_data_q[lane*5+:5]));
                     1:begin operand_a=6'($signed(vertical_data_q[lane*5+:5]));subtract=0;end
-                    2:begin operand_a=6'($signed(column_a[vertical_channel_block_q][lane*5+:5]));operand_b=6'($signed(column_b[vertical_channel_block_q][lane*5+:5]));end
+                    2:begin operand_a=6'($signed(horizontal_a_q[lane*5+:5]));operand_b=6'($signed(horizontal_b_q[lane*5+:5]));end
                     default:begin end
                 endcase
                 carry={operand_a,1'b1}+{operand_b^{6{subtract}},subtract};
@@ -3897,10 +3974,52 @@ module v5_p24_conv_banked_window_provider #(
         end
     end
 
+    // Cached F23 reads have their own elastic stage. The DW25 window
+    // cannot backpressure this mutually exclusive request stream.
+    wire replay_read = replay_pairs && req_valid && request_accept_base;
+`ifdef V5_SIM_ASSERTS
+    always_ff @(posedge clk) if (rst_n && !clear && replay_pairs)
+        if (dw25_mode || replay_read !== req_fire) $fatal(1,"CACHE_READ_DRIFT");
+`endif
+    wire cache_write = save_pairs && factor_valid_q && factor_ready && factor_position_q[2];
+    v8_f23_right_tile_cache #(.BITS(TILE_BITS)) u_right_cache (
+        .clk(clk),.wr_en(cache_write),.wr_addr(tile_wr),
+        .wr_data({factor_component_q,factor_lane_valid_q,factor_data_q}),
+        .rd_en(replay_read),.rd_addr(tile_rd),.rd_data(right_read));
+`ifdef V5_SIM_ASSERTS
+    logic [TILE_BITS-1:0] reference_cache[0:4095];
+    logic [TILE_BITS-1:0] expected_tile;
+    logic check_tile;
+    always_ff @(posedge clk)begin
+        if(cache_write)reference_cache[tile_wr]<={factor_component_q,factor_lane_valid_q,factor_data_q};
+        if(replay_read)expected_tile<=reference_cache[tile_rd];
+        if(check_tile && rst_n && !clear && right_read!==expected_tile)$fatal(1,"F23_CACHE_EQUIVALENCE");
+        check_tile<=rst_n && !clear && replay_read;
+    end
+`endif
+    always_ff @(posedge clk)begin
+        if(!rst_n || clear || (cfg_valid && cfg_ready))begin
+            replay_pairs<=rst_n && !clear && cfg_pair_cache && cfg_output_channel_base!=0;
+            save_pairs<=rst_n && !clear && cfg_pair_cache && cfg_output_channel_base==0;
+            tile_rd<=0;tile_wr<=0;tile_pending<=0;
+        end else begin
+            if(cache_write)tile_wr<=tile_wr+1'b1;
+            if(factor_ready)tile_pending<=0;
+            if(replay_read)begin
+                tile_pending<=1;tile_rd<=tile_rd+1'b1;
+                tile_pos<=req_position;tile_group<=req_group;
+                tile_last<=(req_position==position_count_q-4 && req_group==group_count_q-1);
+            end
+        end
+    end
     always_ff @(posedge clk) begin
         if(!rst_n || clear) factor_valid_q<=1'b0;
         else if(factor_ready)
-            factor_valid_q<=vertical_valid_q && !vertical_prefill_q;
+            factor_valid_q<=replay_pairs ? tile_pending : vertical_valid_q && !vertical_prefill_q;
+        if(factor_ready && replay_pairs && tile_pending)begin
+            {factor_component_q,factor_lane_valid_q,factor_data_q}<=right_read;
+            factor_position_q<=tile_pos;factor_group_q<=tile_group;factor_last_q<=tile_last;
+        end
         if(factor_ready && vertical_valid_q && !vertical_prefill_q) begin
             factor_data_q<=assembled_winograd_spike;
             factor_lane_valid_q<=vertical_lane_valid_q;
@@ -4547,7 +4666,7 @@ module v5_p24_conv_banked_window_provider #(
                     256: pow2_group_shift_q <= 2'd3;
                     default: pow2_group_shift_q <= 2'd0;
                 endcase
-                expected_position_q <= '0;
+                expected_position_q <= cfg_pair_cache && cfg_output_channel_base!=0 ? POS_W'(4) : '0;
                 expected_group_q <= '0;
                 expected_output_row_q <= cfg_output_row_base;
                 expected_output_col_q <= '0;
@@ -4644,6 +4763,11 @@ module v5_p24_conv_banked_window_provider #(
             if (load_fire || batch_write_fire || generation_write_fire) begin
                 write_cmd_is_batch_q <= batch_write_fire;
                 write_cmd_is_generation_q <= generation_write_fire;
+                write_cmd_offset_q <= generation_write_fire ?
+                    21'(generation_write_row) - 21'(generation_write_row_base) :
+                    (batch_write_fire ?
+                     21'(batch_write_row) - 21'(stored_row_base_q) :
+                     21'(load_row) - 21'(stored_row_base_q));
                 write_cmd_row_q <= generation_write_fire ?
                     generation_write_row :
                     (batch_write_fire ? batch_write_row : load_row);
@@ -4698,6 +4822,11 @@ module v5_p24_conv_banked_window_provider #(
                     generation_write_bank_addr_base : bank_addr_base_q;
             end
 
+`ifdef V5_SIM_ASSERTS
+            if (write_cmd_valid_q && write_cmd_row_product !==
+                21'((write_cmd_row_q - write_cmd_row_base_q) * write_cmd_row_blocks_q))
+                $fatal(1,"CONV_ROW_PRODUCT_ALIGNMENT");
+`endif
             // W1: register independent bounded column and row terms.
             write_calc_valid_q <= write_cmd_valid_q;
             if (write_cmd_valid_q) begin
@@ -5096,7 +5225,7 @@ module v5_p24_conv_banked_window_provider #(
             end
 
             if (context_stage_ready) begin
-                context_valid_q <= (!dw25_mode && req_fire) || prefill_fire;
+                context_valid_q <= (!dw25_mode && !replay_pairs && req_fire) || prefill_fire;
             end
 
             if(dw25_mode) begin
@@ -5137,7 +5266,7 @@ module v5_p24_conv_banked_window_provider #(
                 end else if (req_group == group_count_q - 1'b1) begin
                     expected_group_q <= '0;
                     expected_position_q <= expected_position_q +
-                        POS_W'(request_position_step);
+                        (replay_pairs ? POS_W'(8) : POS_W'(request_position_step));
                     if (expected_output_col_q == output_w_q -
                         (winograd_2d_q ? 16'd2 : 16'(request_position_step))) begin
                         expected_output_col_q <= '0;
@@ -5363,6 +5492,7 @@ module v8_conv_dw25_window #(
     output logic [GROUP_W-1:0] rsp_group,
     output logic [24*TAPS*3-1:0] rsp_data,
     output logic [24*32-1:0] rsp_mask,
+    output logic [48:0] rsp_mask_fields,
     output logic rsp_last,
     output logic busy,done,fault,
     output logic [15:0] bank_rd_en,
@@ -5471,27 +5601,53 @@ module v8_conv_dw25_window #(
     logic cmd_valid_q,ret0_valid_q,ret1_valid_q,ret2_valid_q;
     logic [6:0] cmd_rows_q,ret0_rows_q,ret1_rows_q,ret2_rows_q;
     (* max_fanout = 72 *) logic [3:0] cmd_origin_q,ret0_origin_q,ret1_origin_q;
-    (* max_fanout = 72 *) logic [1:0] ret2_origin_hi_q;
-    (* shreg_extract = "no" *) logic [16*72-1:0] ret2_rotate_q;
-    wire [511-1:0] head_column=column_fifo[read_ptr_q];
-    wire [16*72-1:0] rotate_s1 [0:2];
-    wire [16*72-1:0] rotate_s2 [0:2];
-    assign rotate_s1[0]=bank_rd_data;
-    for(genvar level=0;level<2;level=level+1) begin:g_rotate_s1_level
-        for(genvar bank=0;bank<16;bank=bank+1) begin:g_rotate_s1_bank
-            assign rotate_s1[level+1][bank*72+:72]=ret1_origin_q[level] ?
-                rotate_s1[level][((bank+(1<<level))%16)*72+:72] :
-                rotate_s1[level][bank*72+:72];
+    // 7 is its own inverse modulo 16. In the permuted bank space the
+    // seven rows are consecutive, starting at (7 * origin) mod 16.
+    // Each of four residue classes therefore needs at most two words.
+    // Predecode in the command return pipe so the data mux remains 4:1.
+    wire [3:0] perm_origin = 4'((ret0_origin_q << 3) - ret0_origin_q);
+    (* max_fanout = 72 *) logic [1:0] select_group_q [0:7];
+    (* max_fanout = 72 *) logic [1:0] select_lane_q [0:3];
+    (* shreg_extract = "no" *) logic [8*72-1:0] ret2_rotate_q;
+    wire [510:0] head_column=column_fifo[read_ptr_q];
+    wire [8*72-1:0] selected_group;
+    wire [7*72-1:0] selected_row;
+    for(genvar g=0;g<8;g++) begin:g_dw_pair
+        localparam integer R=g%4;
+        wire [1:0] offset;
+        if (R == 3) assign offset = 2'd0;
+        else assign offset = (perm_origin[1:0] > 2'(R)) ? 2'd1 : 2'd0;
+        always_ff @(posedge clk)
+            select_group_q[g] <= perm_origin[3:2] + offset + 2'(g/4);
+        wire [71:0] choices [0:3];
+        for(genvar k=0;k<4;k++) begin:g_bank
+            localparam integer B=((R+4*k)*7)%16;
+            assign choices[k]=bank_rd_data[B*72+:72];
         end
+        assign selected_group[g*72+:72]=choices[select_group_q[g]];
     end
-    assign rotate_s2[0]=ret2_rotate_q;
-    for(genvar level=0;level<2;level=level+1) begin:g_rotate_s2_level
-        for(genvar bank=0;bank<16;bank=bank+1) begin:g_rotate_s2_bank
-            assign rotate_s2[level+1][bank*72+:72]=ret2_origin_hi_q[level] ?
-                rotate_s2[level][((bank+(1<<(level+2)))%16)*72+:72] :
-                rotate_s2[level][bank*72+:72];
+    for(genvar r=0;r<4;r++) begin:g_dw_lane
+        always_ff @(posedge clk)
+            select_lane_q[r] <= 2'(r) - ret1_origin_q[1:0];
+    end
+    for(genvar j=0;j<7;j++) begin:g_dw_row
+        wire [71:0] candidates [0:3];
+        for(genvar k=0;k<4;k++) begin:g_candidate
+            assign candidates[k]=ret2_rotate_q[((j/4)*4+k)*72+:72];
         end
+        assign selected_row[j*72+:72]=candidates[select_lane_q[j%4]];
     end
+`ifdef V5_SIM_ASSERTS
+    // Independent direct-index reference, including inactive rows.
+    logic [503:0] expected_row_q;
+    always_ff @(posedge clk) begin
+        if(ret1_valid_q)
+            for(integer r=0;r<7;r++)
+                expected_row_q[r*72+:72]<=bank_rd_data[((int'(ret1_origin_q)+r*7)%16)*72+:72];
+        if(rst_n && !clear && ret2_valid_q && selected_row!==expected_row_q)
+            $fatal(1,"R16Q_DW_BANK_ROTATION_MISMATCH");
+    end
+`endif
     logic [510:0] returned_column;
     always_comb begin
         returned_column='0;
@@ -5503,7 +5659,7 @@ module v8_conv_dw25_window #(
         for(integer row=0;row<7;row=row+1)
             for(integer pe=0;pe<24;pe=pe+1)
                 if(ret2_rows_q[row] && pe_mask_q[pe])
-                    returned_column[row*72+pe*3+:3]=rotate_s2[2][((row*7)%16)*72+pe*3+:3];
+                    returned_column[row*72+pe*3+:3]=selected_row[row*72+pe*3+:3];
     end
     wire dw25_sync_reset = !rst_n || clear;
     assign start_ready=!dw25_sync_reset && !busy && !fault && !rsp_valid;
@@ -5669,7 +5825,7 @@ module v8_conv_dw25_window #(
     always_ff @(posedge clk) begin
         done<=1'b0;
         if(ret1_valid_q)
-            ret2_rotate_q<=rotate_s1[2];
+            ret2_rotate_q<=selected_group;
         if(dw25_sync_reset) begin
             busy<=0;done<=0;fault<=0;rsp_valid<=0;rsp_last<=0;
             validation_pending_q<=0;configuration_bad_q<=0;
@@ -5704,7 +5860,7 @@ module v8_conv_dw25_window #(
             end
             ret0_valid_q<=cmd_valid_q;ret1_valid_q<=ret0_valid_q;ret2_valid_q<=ret1_valid_q;
             ret0_rows_q<=cmd_rows_q;ret1_rows_q<=ret0_rows_q;ret2_rows_q<=ret1_rows_q;
-            ret0_origin_q<=cmd_origin_q;ret1_origin_q<=ret0_origin_q;ret2_origin_hi_q<=ret1_origin_q[3:2];
+            ret0_origin_q<=cmd_origin_q;ret1_origin_q<=ret0_origin_q;
             case({issue_column,pop_column})
                 2'b10:reserved_q<=reserved_q+1'b1;
                 2'b01:reserved_q<=reserved_q-1'b1;
@@ -5779,6 +5935,16 @@ module v8_conv_dw25_window #(
     // are unchanged because request_fire implies response_space.
     always_ff @(posedge dw25_payload_clk)begin
         if(response_space)begin
+                // Keep the full mask as an independent simulation oracle.
+                // Unused full-width logic is trimmed in synthesis.
+                rsp_mask_fields[48:25]<=pe_mask_q;
+                for(integer t=0;t<25;t++) begin
+                    if (!next_group_q)
+                        rsp_mask_fields[t]<=window_valid[t%7][t/7];
+                    else if(t<24)
+                        rsp_mask_fields[t]<=tail_valid_q[t];
+                    else rsp_mask_fields[t]<=1'b0;
+                end
                 rsp_mask<='0;
                 for(integer pe=0;pe<24;pe=pe+1)begin
                     for(integer lane=0;lane<TAPS;lane=lane+1)begin
@@ -5830,4 +5996,23 @@ module v8_conv_dw25_window #(
     end
     // synthesis translate_on
 `endif
+endmodule
+
+// One 4096 x 9 simple dual-port RAM per slice, and one partial slice.
+// Each word is still written and returned atomically with one read edge.
+module v8_f23_right_tile_cache #(parameter integer BITS=228)(
+    input wire clk,wr_en,rd_en,
+    input wire [11:0] wr_addr,rd_addr,
+    input wire [BITS-1:0] wr_data,output wire [BITS-1:0] rd_data);
+    for(genvar k=0;k<(BITS+8)/9;k++) begin:g_slice
+        localparam integer W=(BITS-k*9<9)?BITS-k*9:9;
+        (* ram_style="block",ram_decomp="area",cascade_height=1 *)
+        logic [W-1:0] memory [0:4095];
+        logic [W-1:0] rd_q;
+        always_ff @(posedge clk) begin
+            if(wr_en)memory[wr_addr]<=wr_data[k*9+:W];
+            if(rd_en)rd_q<=memory[rd_addr];
+        end
+        assign rd_data[k*9+:W]=rd_q;
+    end
 endmodule
