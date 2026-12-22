@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**面向 Xilinx ZCU102 的 `300.000 MHz` 解耦双引擎 E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.106M` 参数）—— ImageNet-1K Top-1 准确率 `74.04%`，实测吞吐 `265.15 FPS`（`1,013.69 GOPS`），板载 PL 能效 `120.67 GOPS/W`，DSP 算效 `0.7531 GOPS/DSP`（仅用 `1,346` 颗 `DSP48E2`）。**
+**面向 Xilinx ZCU102 的 `300.000 MHz` 解耦双引擎 E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.106M` 参数）—— ImageNet-1K Top-1 准确率 `74.04%`，热稳定 12 轮（`R07–R18`，PL 结温 `53.11 °C`）实测吞吐 `265.14 FPS`（`1,013.64 GOPS`），PL 7 轨能效 `119.53 GOPS/W`（`31.98 mJ/img`），DSP 算效 `0.753 GOPS/DSP`（仅用 `1,346` 颗 `DSP48E2`）。**
 
 本项目的 **E-SpikeFormer** 算法模型来源于开源项目 [Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3)，其 `{0, 1, 2, 3, 4}` **`multi-spike`** 激活值由 **Spike Firing Approximation (SFA)** 训练得到。
 
@@ -18,10 +18,10 @@
 |---|---|
 | 目标板卡与主频 | **Xilinx ZCU102**（`xczu9eg-ffvb1156-2-e`），**`300.000 MHz`**（`WNS = +0.007 ns`，`WHS = +0.010 ns`，`WPWS = +0.167 ns`，`0` 违例端点，`0` 严重 DRC） |
 | 模型与精度 | **E-SpikeFormer**（源自 [Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3)，`5.106M` 参数，`3.823 GOP/图`），**`W10A3`**（`10-bit` 权重、`3-bit` SFA `multi-spike` 激活 `{0, 1, 2, 3, 4}`） |
-| ImageNet-1K (50k) | **`37,020 / 50,000 = 74.04%` Top-1**（与金标准 SHA-256 `100%` 逐字节一致） |
+| ImageNet-1K (50k) | **`37,020 / 50,000 = 74.04%` Top-1**（与金标准 SHA-256 `100%` 逐字节一致，千兆网口全集耗时 `03:09`，`0` 断流） |
 | PL 资源占用 | **`181,815` LUTs**（`66.34%`） · **`255,475` FFs**（`46.61%`） · **`719` BRAM36**（`78.84%`） · **`1,346` DSP48E2**（`53.41%`） |
-| 吞吐与 DSP 算效 | 千兆网口 `50,000` 张全集实测 **`265.15 FPS`（`1,013.67–1,013.69 GOPS`，`3.77 ms/图`，耗时 `03:09`，`0` 断流）** · **`0.7531 GOPS/DSP`** |
-| PL 功耗与能效比 | 板载 `TI INA226` 7 路 PL 实测 **`8.401 ± 0.060 W`（`120.67 ± 0.86 GOPS/W`，`31.68 mJ/图`）**（`VCCINT` 核心：`7.915 W`，`128.08 GOPS/W`）；Vivado 仿真 PL **`5.260 W`（`192.72 GOPS/W`）** |
+| 吞吐与 DSP 算效 | **`265.14 FPS`（`1,013.64 GOPS`，`3.77 ms/图`）** · **`0.753 GOPS/DSP`**（热稳定 12 轮 `R07–R18`，`2,304` 窗口，PL 结温 `53.11 °C`） |
+| PL 功耗与能效比 | 板载 `TI INA226` 热稳定 12 轮（`53.11 °C`）7 路 PL 实测 **`8.480 W`（`119.53 GOPS/W`，`31.98 mJ/img`）**（`VCCINT` 核心：`7.991 W`，`126.85 GOPS/W`；`PS+PL` 17 轨：`10.494 W`，`96.60 GOPS/W`）；Vivado 仿真 PL **`5.260 W`（`192.71 GOPS/W`）** |
 | 推理方式 | **千兆网口实时推流**（`python run_eth.py`）与 **FAT32 SD 卡本地存储**（`python run_sd.py` / 独立 `BOOT.BIN`） |
 
 ---
@@ -144,7 +144,7 @@ pip install -r requirements.txt
    python3 run_eth.py
    ```
 3. **仓库默认路径**：`local_datasets/imagenet50k_chunks/`（按默认 `--out-dir` 打包后直接运行 `python run_eth.py` 即可自动找到）。
-4. **≤ 10 图自动兜底**：传入 `--images 10` 且本地无外部数据集时，自动使用 `weights/campaign10.bin`。
+4. **≤ 10 图自动兜底**：传入 `--images 10` 且未显式指定 `--dataset-dir` 时，自动使用 `weights/campaign10.bin`。
 
 对于 **SD 卡模式**：准备 ≥ 16 GB 的 **FAT32** 格式 SD 卡（Windows 下大于 32 GB 的 SD 卡需使用 Rufus / GUIFormat 等工具格式化为 FAT32），将 `local_datasets/sd_card_fat32/` 下的全部内容（`BOOT.BIN`、`PAYLOAD/`、`IMAGES/`、`TOOLS/`）复制到 SD 卡根目录后插入 ZCU102 `J100`。
 
@@ -164,7 +164,14 @@ pip install -r requirements.txt
    ```bash
    python run_eth.py --images 5000 --skip-power
    ```
-3. **跨平台网络配置提示（Windows / Linux / 多网卡 / 防火墙）**：
+3. **热稳定 12 轮 INA226 功耗与能效复测（`2,304` 个校验稳态窗口）**：
+   ```bash
+   python -B scripts/zcu102/round_flow/board/run_12rounds_power.py \
+     --bit bitstream/spikformer_zcu102_300mhz.bit \
+     --build-id 0x26122201 \
+     --out-dir results/power_12r
+   ```
+4. **跨平台网络配置提示（Windows / Linux / 多网卡 / 防火墙）**：
    * **Windows**：网线直连后系统会自动分配 `169.254.x.y`（APIPA），脚本会自动优先选择直连物理有线网卡。
    * **Linux**：网线直连通常不会自动分配 APIPA 地址，请先给连接 ZCU102 的网卡配置静态 IP 再运行：
      ```bash
@@ -194,7 +201,7 @@ pip install -r requirements.txt
 
 ### **1. 300 MHz 全链周期精确 RTL 仿真（10 图 Q6 金标准比对）**
 
-* **Verilator（推荐 — Linux 或 Windows + WSL 下速度最快）**：
+* **Verilator（推荐 — Linux 或 Windows + WSL 下速度最快，需 Verilator ≥ 5.026）**：
   ```bash
   # 10 图全链仿真（开启内部断言与延迟 BUFGCE 门控建模，逐一校验全部 10,000 个 Q6 Logits）
   python sim/run_verilator.py --images 10 --asserts --delayed-ce --jobs 8
@@ -226,26 +233,37 @@ python -B scripts/zcu102/round_flow/board/fw_eth_stream/build_fw_eth.py
 
 ## 电路性能
 
-| 指标 | 实测 / 签核结果 |
-| ---- | --------------- |
-| **目标器件与主频** | Xilinx ZCU102（`xczu9eg-ffvb1156-2-e`），**`300.000 MHz`**（`0.200 ns` 根时钟输入抖动） |
-| **Vivado `2025.1` 时序签核** | **`WNS = +0.007 ns`**、**`TNS = 0.000 ns`**（`0 / 876,454`） · **`WHS = +0.010 ns`**、**`THS = 0.000 ns`**（`0 / 876,454`） · **`WPWS = +0.167 ns`**（`0 / 279,084`） · `0` 严重 DRC、`0` 布线错误 |
-| **PL 资源占用** | **`181,815` LUTs**（`66.34%`：`170,828` 逻辑 + `10,987` 存储） · **`255,475` FFs**（`46.61%`） · **`719` BRAM36**（`78.84%`） · **`1,346` DSP48E2**（`53.41%`） |
-| **ImageNet-1K 准确率（50,000 张）** | **`37,020 / 50,000 = 74.04%` Top-1**（`100%` 逐字节匹配金标准 SHA-256，`FAULT = 0x00000000`） |
-| **千兆网口全集实测（`run_eth.py`）** | 端到端 **`1,131,456.4 cycles/图`** → **`265.15 FPS`**（**`1,013.67 GOPS`**），`50,000` 张总耗时 **`03:09`**（`188.59 s`，`STARVE_CYCLES = 0`） |
-| **稳态单图吞吐** | **`1,131,436.7 cycles/图`** → **`265.15 FPS`**（**`1,013.69 GOPS`**，`3.77 ms/图`，`3.823 GOP/图`） |
-| **DSP 算力效率** | **`0.7531 GOPS/DSP`**（`1,013.69 GOPS / 1,346 DSP48E2`） |
-| **板载 7 路 PL 功耗（`TI INA226`）** | **`8.401 ± 0.060 W`**（`31.68 mJ/图`） → **`120.67 ± 0.86 GOPS/W`**（`VCCINT` 核心：`7.915 W` → **`128.08 GOPS/W`**，`29.85 mJ/图`） |
-| **Vivado `2025.1` 仿真功耗** | **`5.260 W` PL**（`4.604 W` 动态 + `0.656 W` 静态） → **`192.72 GOPS/W`**（全片 `7.575 W`，含 `2.315 W` PS） |
-| **10 图周期精确 RTL 仿真** | **`1,123,915.1 cycles/图`** → **`266.92 FPS`**（**`1,020.48 GOPS`**），双引擎重叠率 **`92.9%`**，`10,000 / 10,000` Logits 逐位一致 |
+> **板测统一口径说明**：下文核心吞吐、功耗、能效与单图能耗均以 **热稳定 12 轮（`R07–R18`，剔除前 6 轮 `R01–R06` 升温预热，共 `2,304` 个校验稳态窗口、`61,440` 次推理，板载 `PL SYSMON` 实测结温均值 `53.11 °C`）** 的 `TI INA226` 实测均值确定。
 
-### **千兆网口 `50,000` 张全集板测性能报告（`python run_eth.py`）**
+| 指标 | 实测 / 签核结果 | 统计口径 |
+| ---- | --------------- | -------- |
+| **目标器件与主频** | Xilinx ZCU102（`xczu9eg-ffvb1156-2-e`），**`300.000 MHz`** | `0.200 ns` 根时钟输入抖动 |
+| **Vivado `2025.1` 时序签核** | **`WNS = +0.007 ns`**、**`TNS = 0.000 ns`**（`0 / 876,454`） · **`WHS = +0.010 ns`**、**`THS = 0.000 ns`**（`0 / 876,454`） · **`WPWS = +0.167 ns`**（`0 / 279,084`） | `0` 严重 DRC、`0` 布线错误 |
+| **PL 资源占用** | **`181,815` LUTs**（`66.34%`） · **`255,475` FFs**（`46.61%`） · **`719` BRAM36**（`78.84%`） · **`1,346` DSP48E2**（`53.41%`） | 布线后实际占用 |
+| **ImageNet-1K 准确率（50,000 张）** | **`37,020 / 50,000 = 74.04%` Top-1** · **`Golden SHA-256 = PASS`** | 1GbE `1 × 50,000` 连续流（`03:09`，`STARVE = 0`，`FAULT = 0x0`） |
+| **稳态周期与吞吐** | **`1,131,496.8 cycles/图`** → **`265.14 FPS`**（**`1,013.64 GOPS`**，`3.77 ms/图`） | 热稳定 12 轮（`R07–R18`，`3.823 GOP/图`） |
+| **DSP 算力效率** | **`0.753 GOPS/DSP`** | `1,013.64 GOPS / 1,346 DSP48E2` |
+| **片上结温（`SYSMON`）** | **`53.11 °C`（PL）** / **`53.42 °C`（PS）** | 热稳定 12 轮（`R07–R18`）均值 |
+| **PL 7 轨功耗（`TI INA226`）** | **`8.480 W`**（单图能耗 **`31.98 mJ/img`**） | 热稳定 12 轮（`R07–R18`）均值 |
+| **PL 7 轨能效比** | **`119.53 GOPS/W`** | 热稳定 12 轮（`R07–R18`）均值 |
+| **核心轨 `VCCINT` 功耗 / 能效** | **`7.991 W`** → **`126.85 GOPS/W`**（`30.14 mJ/img`） | 热稳定 12 轮（`R07–R18`）均值 |
+| **`PS+PL` 17 轨功耗 / 能效** | **`10.494 W`** → **`96.60 GOPS/W`**（全 18 轨含 `VCC3V3`：`10.518 W`） | 热稳定 12 轮（`R07–R18`）均值 |
+| **Vivado `2025.1` 仿真功耗** | **`5.260 W` PL**（`4.604 W` 动态 + `0.656 W` 静态） → **`192.71 GOPS/W`**（全片 `7.575 W`） | 布线后无向量估算 |
+| **10 图周期精确 RTL 仿真** | **`1,123,915.1 cycles/图`** → **`266.92 FPS`**（**`1,020.48 GOPS`**），重叠率 **`92.9%`** | `10,000 / 10,000` Q6 Logits 逐位一致 |
+
+### **PL 7 轨分项功耗（热稳定 12 轮 `R07–R18`，PL 结温 `53.11 °C`）**
+
+| `VCCINT` | `VCCAUX` | `VCCBRAM` | `MGTAVCC` | `MGTAVTT` | `VCC1V2` | `VADJ_FMC` | **PL 7 轨合计** |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| `7.9909 W` | `0.3776 W` | `0.0533 W` | `0.0210 W` | `0.0208 W` | `0.0164 W` | `0.0001 W` | **`8.4800 W`** |
+
+### **千兆网口 `50,000` 张全集验证输出（`python run_eth.py --skip-power`）**
 
 ```text
 ========================================================================================
   E-SpikeFormer ZCU102 On-Board Inference & Circuit Performance Report [1GbE Stream]
 ----------------------------------------------------------------------------------------
-  Experiment Time     : 2026-12-22 07:56:03 - 08:02:28 (all 06:24, run 03:09, pwr 01:08)
+  Experiment Time     : 2026-12-22 08:45:22 - 08:48:58 (all 03:37, run 03:09)
   Circuit Version     : zcu102_300mhz (ZCU102 300.000 MHz Decoupled Dual-Engine, 1,346 DSP)
   Hardware Registers  : BUILD_ID=0x26122201 | VER=0x56355032 ("V5P2") | CLK=300.000 MHz
   Bitstream File      : spikformer_zcu102_300mhz.bit (SHA256: 07c62202..c225acf3)
@@ -255,12 +273,12 @@ python -B scripts/zcu102/round_flow/board/fw_eth_stream/build_fw_eth.py
   Top-1 Accuracy      : 37,020 / 50,000 (74.04%) | Index Sequence Exact = True
   Golden SHA-256      : PASS (100% byte-exact match: 1f8578ca6eb17e41...970c0926)
 ----------------------------------------------------------------------------------------
-  End-to-End Cycles   : 1,131,456.4 cycles/img (265.145 FPS / 1013.67 GOPS, 50,000 imgs)
-  Steady-State Cycles : 1,131,436.7 cycles/img (265.150 FPS / 1013.69 GOPS, interior)
-  Measured PL7 Power  : 8.401 +/- 0.060 W (TI INA226 7-rail PL) | 31.68 mJ/img
-  Measured PL7 Eff.   : 120.67 +/- 0.86 GOPS/W (all 7 PL rails)
+  End-to-End Cycles   : 1,131,447.9 cycles/img (265.147 FPS / 1013.68 GOPS, 50,000 imgs)
+  Steady-State Cycles : 1,131,428.2 cycles/img (265.152 FPS / 1013.70 GOPS, interior)
 ========================================================================================
 ```
+
+*（千兆网口 50,000 张全集内部稳态周期 `1,131,428.2 cycles/img` 与热稳定 12 轮稳态窗口 `1,131,496.8 cycles/img` 仅差 `0.006%`，两套实测工作状态高度一致。）*
 
 ---
 

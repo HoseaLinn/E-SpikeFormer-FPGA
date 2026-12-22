@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**A `300.000 MHz` decoupled dual-engine FPGA accelerator for E-SpikeFormer (`W10A3`, `5.106M` parameters) on Xilinx ZCU102 — achieving `74.04%` ImageNet-1K Top-1 accuracy at `265.15 FPS` (`1,013.69 GOPS`), `120.67 GOPS/W` on-board PL efficiency, and `0.7531 GOPS/DSP` (`1,346 DSP48E2`).**
+**A `300.000 MHz` decoupled dual-engine FPGA accelerator for E-SpikeFormer (`W10A3`, `5.106M` parameters) on Xilinx ZCU102 — achieving `74.04%` ImageNet-1K Top-1 accuracy at `265.14 FPS` (`1,013.64 GOPS`), `119.53 GOPS/W` (`31.98 mJ/img`, `T_PL = 53.11 °C`) thermally-settled PL efficiency, and `0.753 GOPS/DSP` (`1,346 DSP48E2`).**
 
 The **E-SpikeFormer** model originates from [Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3), using `{0, 1, 2, 3, 4}` **`multi-spike`** activations trained via **Spike Firing Approximation (SFA)**.
 
@@ -18,10 +18,10 @@ English · [中文](README.zh.md)
 |---|---|
 | Target Board & Clock | **Xilinx ZCU102** (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** (`WNS = +0.007 ns`, `WHS = +0.010 ns`, `WPWS = +0.167 ns`, `0` failing endpoints, `0` severe DRCs) |
 | Model & Precision | **E-SpikeFormer** ([Spike-Driven-Transformer-V3](https://github.com/BICLab/Spike-Driven-Transformer-V3), `5.106M` params, `3.823 GOP/image`), **`W10A3`** (`10-bit` weight, `3-bit` SFA `multi-spike` activation `{0, 1, 2, 3, 4}`) |
-| ImageNet-1K (50k) | **`37,020 / 50,000 = 74.04%` Top-1** (`100%` byte-exact match to golden SHA-256) |
+| ImageNet-1K (50k) | **`37,020 / 50,000 = 74.04%` Top-1** (`100%` byte-exact match to golden SHA-256, `03:09` live 1GbE run, `0` starvation cycles) |
 | PL Resource Utilization | **`181,815` LUTs** (`66.34%`) · **`255,475` FFs** (`46.61%`) · **`719` BRAM36** (`78.84%`) · **`1,346` DSP48E2** (`53.41%`) |
-| Throughput & DSP Eff. | **`265.15 FPS` (`1,013.67–1,013.69 GOPS`, `3.77 ms/image`)** live `50,000`-image 1GbE run (`03:09`, `0` starvation cycles) · **`0.7531 GOPS/DSP`** |
-| PL Power & Energy Eff. | **`8.401 ± 0.060 W` (`120.67 ± 0.86 GOPS/W`, `31.68 mJ/image`)** on-board `TI INA226` 7-rail PL (`VCCINT`: `7.915 W`, `128.08 GOPS/W`); **`5.260 W` (`192.72 GOPS/W`)** Vivado simulated PL |
+| Throughput & DSP Eff. | **`265.14 FPS` (`1,013.64 GOPS`, `3.77 ms/image`)** · **`0.753 GOPS/DSP`** (thermally-settled 12 rounds `R07–R18`, `2,304` windows, `T_PL = 53.11 °C`) |
+| PL Power & Energy Eff. | **`8.480 W` (`119.53 GOPS/W`, `31.98 mJ/img`)** on-board `TI INA226` 7-rail PL at `53.11 °C` (`VCCINT`: `7.991 W`, `126.85 GOPS/W`; `PS+PL` 17-rail: `10.494 W`, `96.60 GOPS/W`); **`5.260 W` (`192.71 GOPS/W`)** Vivado simulated PL |
 | Inference Modes | **Gigabit Ethernet streaming** (`python run_eth.py`) & **FAT32 SD card storage** (`python run_sd.py` / standalone `BOOT.BIN`) |
 
 ---
@@ -144,7 +144,7 @@ pip install -r requirements.txt
    python3 run_eth.py
    ```
 3. **Default repository path**: `local_datasets/imagenet50k_chunks/` (auto-detected when packed with default `--out-dir`).
-4. **≤ 10-image fallback**: `weights/campaign10.bin` when `--images <= 10`.
+4. **≤ 10-image fallback**: `weights/campaign10.bin` when `--images <= 10` (and no explicit `--dataset-dir` is given).
 
 For **SD Card Mode**, format a ≥ 16 GB SD card as **FAT32** (on Windows, cards > 32 GB require a third-party FAT32 formatter such as Rufus/GUIFormat), copy all files inside `local_datasets/sd_card_fat32/` (`BOOT.BIN`, `PAYLOAD/`, `IMAGES/`, `TOOLS/`) to the SD card root, and insert it into ZCU102 `J100`.
 
@@ -164,7 +164,14 @@ Streams all `50,000` images from the host PC over Gigabit Ethernet (`J73`) into 
    ```bash
    python run_eth.py --images 5000 --skip-power
    ```
-3. **Cross-platform network tips (Windows / Linux / Multi-NIC / Firewall)**:
+3. **Thermally-settled 12-round INA226 power benchmark (`2,304` validated steady-state windows)**:
+   ```bash
+   python -B scripts/zcu102/round_flow/board/run_12rounds_power.py \
+     --bit bitstream/spikformer_zcu102_300mhz.bit \
+     --build-id 0x26122201 \
+     --out-dir results/power_12r
+   ```
+4. **Cross-platform network tips (Windows / Linux / Multi-NIC / Firewall)**:
    * **Windows**: Direct PC↔ZCU102 Ethernet automatically negotiates link-local APIPA (`169.254.x.y`); `run_eth.py` prioritizes link-local wired adapters automatically.
    * **Linux**: Direct-attached Ethernet normally does not auto-assign APIPA — configure a static IP on the ZCU102 NIC first, then run:
      ```bash
@@ -194,7 +201,7 @@ All build and simulation scripts resolve Xilinx tools via `PATH` or environment 
 
 ### **1. Cycle-Accurate 300 MHz RTL Simulation (10-Image Golden Q6 Oracle)**
 
-* **Verilator (recommended — fastest on Linux or Windows + WSL)**:
+* **Verilator (recommended — fastest on Linux or Windows + WSL, requires Verilator ≥ 5.026)**:
   ```bash
   # Full 10-image cycle-accurate verification with RTL assertions + delayed BUFGCE modeling
   python sim/run_verilator.py --images 10 --asserts --delayed-ce --jobs 8
@@ -226,26 +233,37 @@ python -B scripts/zcu102/round_flow/board/fw_eth_stream/build_fw_eth.py
 
 ## Performance
 
-| Metric | Measured / Signed-Off Value |
-| ------ | --------------------------- |
-| **Device & Clock** | Xilinx ZCU102 (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** (`0.200 ns` root input jitter) |
-| **Vivado `2025.1` Timing Sign-Off** | **`WNS = +0.007 ns`**, **`TNS = 0.000 ns`** (`0 / 876,454`) · **`WHS = +0.010 ns`**, **`THS = 0.000 ns`** (`0 / 876,454`) · **`WPWS = +0.167 ns`** (`0 / 279,084`) · `0` severe DRCs, `0` routing errors |
-| **PL Resource Utilization** | **`181,815` LUTs** (`66.34%`: `170,828` logic + `10,987` memory) · **`255,475` FFs** (`46.61%`) · **`719` BRAM36** (`78.84%`) · **`1,346` DSP48E2** (`53.41%`) |
-| **ImageNet-1K (50,000 Images)** | **`37,020 / 50,000 = 74.04%` Top-1** (`100%` byte-exact match to golden SHA-256, `FAULT = 0x00000000`) |
-| **Live 50k 1GbE Throughput (`run_eth.py`)** | **`1,131,456.4 cycles/img`** end-to-end → **`265.15 FPS`** (**`1,013.67 GOPS`**); `50,000` images in **`03:09`** (`188.59 s`, `STARVE_CYCLES = 0`) |
-| **Interior Steady-State Throughput** | **`1,131,436.7 cycles/img`** → **`265.15 FPS`** (**`1,013.69 GOPS`**, `3.77 ms/image`, `3.823 GOP/image`) |
-| **DSP Compute Efficiency** | **`0.7531 GOPS/DSP`** (`1,013.69 GOPS / 1,346 DSP48E2`) |
-| **On-Board PL7 Power (`TI INA226`)** | **`8.401 ± 0.060 W`** (`31.68 mJ/image`) → **`120.67 ± 0.86 GOPS/W`** across all 7 PL rails (`VCCINT` core: `7.915 W` → **`128.08 GOPS/W`**, `29.85 mJ/image`) |
-| **Vivado `2025.1` Simulated Power** | **`5.260 W` PL** (`4.604 W` dynamic + `0.656 W` static) → **`192.72 GOPS/W`** (`7.575 W` total chip including `2.315 W` PS) |
-| **10-Image Cycle-Accurate RTL Sim** | **`1,123,915.1 cycles/img`** → **`266.92 FPS`** (**`1,020.48 GOPS`**), **`92.9%`** dual-engine overlap, `10,000 / 10,000` logits bit-exact |
+> **Unified On-Board Benchmark Basis**: All headline throughput, power, energy-efficiency, and per-image energy numbers below are determined from the **thermally-settled 12-round measurement (`R07–R18`, `2,304` validated steady-state windows across `61,440` inferences, mean on-chip PL junction temperature `53.11 °C` via `PL SYSMON`, excluding `R01–R06` thermal warm-up)** using the on-board `TI INA226` PMBus power monitors.
 
-### **Verified 50,000-Image On-Board Performance Report (`python run_eth.py`)**
+| Metric | Signed-Off / Measured Value | Basis |
+| ------ | --------------------------- | ----- |
+| **Device & Clock** | Xilinx ZCU102 (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** | `0.200 ns` root input jitter |
+| **Vivado `2025.1` Timing Sign-Off** | **`WNS = +0.007 ns`**, **`TNS = 0.000 ns`** (`0 / 876,454`) · **`WHS = +0.010 ns`**, **`THS = 0.000 ns`** (`0 / 876,454`) · **`WPWS = +0.167 ns`** (`0 / 279,084`) | `0` severe DRCs, `0` routing errors |
+| **PL Resource Utilization** | **`181,815` LUTs** (`66.34%`) · **`255,475` FFs** (`46.61%`) · **`719` BRAM36** (`78.84%`) · **`1,346` DSP48E2** (`53.41%`) | Post-route utilization |
+| **ImageNet-1K (50,000 Images)** | **`37,020 / 50,000 = 74.04%` Top-1** · **`Golden SHA-256 = PASS`** | Live `1 × 50,000` 1GbE stream (`03:09`, `STARVE = 0`, `FAULT = 0x0`) |
+| **Steady-State Throughput** | **`1,131,496.8 cycles/img`** → **`265.14 FPS`** (**`1,013.64 GOPS`**, `3.77 ms/img`) | Thermally-settled 12 rounds (`R07–R18`, `3.823 GOP/img`) |
+| **DSP Compute Efficiency** | **`0.753 GOPS/DSP`** | `1,013.64 GOPS / 1,346 DSP48E2` |
+| **On-Chip Junction Temp (`SYSMON`)** | **`53.11 °C` (PL)** / **`53.42 °C` (PS)** | Thermally-settled 12 rounds (`R07–R18`) |
+| **PL 7-Rail Power (`TI INA226`)** | **`8.480 W`** (`31.98 mJ/img`) | Thermally-settled 12 rounds (`R07–R18`) |
+| **PL 7-Rail Energy Efficiency** | **`119.53 GOPS/W`** | Thermally-settled 12 rounds (`R07–R18`) |
+| **Core Rail `VCCINT` Power / Eff.** | **`7.991 W`** → **`126.85 GOPS/W`** (`30.14 mJ/img`) | Thermally-settled 12 rounds (`R07–R18`) |
+| **Full `PS+PL` 17-Rail Power / Eff.** | **`10.494 W`** → **`96.60 GOPS/W`** (18 rails incl. `VCC3V3`: `10.518 W`) | Thermally-settled 12 rounds (`R07–R18`) |
+| **Vivado `2025.1` Simulated Power** | **`5.260 W` PL** (`4.604 W` dyn + `0.656 W` stat) → **`192.71 GOPS/W`** (`7.575 W` total chip) | Post-route vectorless estimate |
+| **10-Image Cycle-Accurate RTL Sim** | **`1,123,915.1 cycles/img`** → **`266.92 FPS`** (**`1,020.48 GOPS`**), **`92.9%`** overlap | `10,000 / 10,000` Q6 logits bit-exact |
+
+### **PL 7-Rail Breakdown (Thermally-Settled 12 Rounds `R07–R18`, `T_PL = 53.11 °C`)**
+
+| `VCCINT` | `VCCAUX` | `VCCBRAM` | `MGTAVCC` | `MGTAVTT` | `VCC1V2` | `VADJ_FMC` | **Total PL 7-Rail** |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| `7.9909 W` | `0.3776 W` | `0.0533 W` | `0.0210 W` | `0.0208 W` | `0.0164 W` | `0.0001 W` | **`8.4800 W`** |
+
+### **Verified 50,000-Image Full-Dataset 1GbE Stream Report (`python run_eth.py --skip-power`)**
 
 ```text
 ========================================================================================
   E-SpikeFormer ZCU102 On-Board Inference & Circuit Performance Report [1GbE Stream]
 ----------------------------------------------------------------------------------------
-  Experiment Time     : 2026-12-22 07:56:03 - 08:02:28 (all 06:24, run 03:09, pwr 01:08)
+  Experiment Time     : 2026-12-22 08:45:22 - 08:48:58 (all 03:37, run 03:09)
   Circuit Version     : zcu102_300mhz (ZCU102 300.000 MHz Decoupled Dual-Engine, 1,346 DSP)
   Hardware Registers  : BUILD_ID=0x26122201 | VER=0x56355032 ("V5P2") | CLK=300.000 MHz
   Bitstream File      : spikformer_zcu102_300mhz.bit (SHA256: 07c62202..c225acf3)
@@ -255,12 +273,12 @@ python -B scripts/zcu102/round_flow/board/fw_eth_stream/build_fw_eth.py
   Top-1 Accuracy      : 37,020 / 50,000 (74.04%) | Index Sequence Exact = True
   Golden SHA-256      : PASS (100% byte-exact match: 1f8578ca6eb17e41...970c0926)
 ----------------------------------------------------------------------------------------
-  End-to-End Cycles   : 1,131,456.4 cycles/img (265.145 FPS / 1013.67 GOPS, 50,000 imgs)
-  Steady-State Cycles : 1,131,436.7 cycles/img (265.150 FPS / 1013.69 GOPS, interior)
-  Measured PL7 Power  : 8.401 +/- 0.060 W (TI INA226 7-rail PL) | 31.68 mJ/img
-  Measured PL7 Eff.   : 120.67 +/- 0.86 GOPS/W (all 7 PL rails)
+  End-to-End Cycles   : 1,131,447.9 cycles/img (265.147 FPS / 1013.68 GOPS, 50,000 imgs)
+  Steady-State Cycles : 1,131,428.2 cycles/img (265.152 FPS / 1013.70 GOPS, interior)
 ========================================================================================
 ```
+
+*(The live 50,000-image 1GbE steady-state cycle count `1,131,428.2 cycles/img` agrees with the 12-round thermally-settled window `1,131,496.8 cycles/img` within `0.006%`.)*
 
 ---
 
