@@ -111,6 +111,7 @@ module v5_p24_dual_core_fullchain #(
     input  tri0 [7:0] command_generation,
     input  tri0 [6:0] command_first_program,
     input  tri1 [5:0] winograd_layer_enable,
+    input  tri0 [2:0] wino_abl_ctrl,
     input  tri1 tf_support_full_positions,
     input  tri0 [6:0] command_last_program,
     input  tri0 [7:0] command_logical_count,
@@ -264,6 +265,11 @@ module v5_p24_dual_core_fullchain #(
     logic clear_commit_owner_q;
     (* keep = "true", equivalent_register_removal = "no", shreg_extract = "no", max_fanout = 64 *)
     logic clear_commit_shared_q;
+    logic [2:0] wino_abl_ctrl_r;
+    always_ff @(posedge clk) begin
+        if (!rst_n) wino_abl_ctrl_r <= 3'd0;
+        else wino_abl_ctrl_r <= wino_abl_ctrl;
+    end
     logic clear_ready_q;
     logic clear_seen_q;
 
@@ -1095,7 +1101,8 @@ module v5_p24_dual_core_fullchain #(
                 .ENABLE_R9_DSP_PAIR(ENABLE_R9_DSP_PAIR),
                 .ENABLE_R8_ZERO_HOLD(ENABLE_R8_ZERO_HOLD),
                 .CLIENT1_ONLY(ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW),
-                .USE_ALL_ACTIVE_BRAM(1), // R9h: all 24 shared active rows in BRAM (was 18 BRAM + 6 LUTRAM)
+                .CLIENT0_ONLY((STATIC_SHARED_ARRAY != 0) && !(ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW)),
+                .USE_ALL_ACTIVE_BRAM(1), // All 24 shared active rows in BRAM
                 .DISABLE_WINOGRAD_DATAPATH(ENABLE_DEDICATED_TF_DIRECT_ONLY && !ENABLE_PAIRED_CONV_BORROW),
                 .ENABLE_DUAL_POSITION((ENABLE_CONV_DUAL_POSITION != 0) &&
                                       ((ENABLE_TF_PRIVATE_LINEAR == 0) ||
@@ -1121,6 +1128,7 @@ module v5_p24_dual_core_fullchain #(
                 .POS_W(14), .CLIENT1_POS_W(8)
             ) u_shared_compute_fabric (
                 .clk(clk), .rst_n(rst_n), .clear(clear_commit_shared_q),
+                .wino_abl_ctrl(wino_abl_ctrl_r),
                 .clear_next(clear_accept),
                 .c0_acquire_valid(c0_acquire_valid),
                 .c0_acquire_ready(c0_acquire_ready),
@@ -1323,6 +1331,7 @@ module v5_p24_dual_core_fullchain #(
         .clear_prov_ready_dedicated(clear_commit_conv_prov_ready_q),
         .clear_frame_dedicated(clear_commit_conv_frame_q),
         .winograd_layer_enable(winograd_layer_enable[4:0]),
+        .wino_abl_ctrl(wino_abl_ctrl_r),
         .stem_image_wr_valid(stem_image_wr_valid),
         .stem_image_wr_ready(stem_image_wr_ready),
         .stem_image_wr_addr(stem_image_wr_addr),

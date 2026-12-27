@@ -148,6 +148,7 @@ catch {stop}
 targets -set -nocase -filter {name =~ "PSU*"}
 source $psu_tcl
 psu_ps_pl_isolation_removal
+catch {psu_afi_config}
 psu_ps_pl_reset_config
 after 400
 

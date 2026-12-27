@@ -3,22 +3,22 @@
   "audit_type": "static code and primary-document comparison; no board access",
   "source_files": [
     {
-      "path": "steady_diag_v3.c",
+      "path": "bench/20261111_p4/steady_diag_v3.c",
       "bytes": 45394,
       "sha256": "3e46a31b547c6acf18f6fa1d4a3479c12c27abfc2275a22204176082c526ecf0"
     },
     {
-      "path": "zcu102-rev1.0.dtsi",
+      "path": "bench/20261111_binary_time/power_rails_audit/zcu102-rev1.0.dtsi",
       "bytes": 15755,
       "sha256": "59c014cf8dcb329579812a5291fb62ba5ea29268c02d5d3b59ddd2dd9c23248f"
     },
     {
-      "path": "ug1182_v1_7.pdf",
+      "path": "bench/20261111_binary_time/power_rails_audit/ug1182_v1_7.pdf",
       "bytes": 5237159,
       "sha256": "2b19c5d8dd12ca2ad8574709eb2e1716b59eda4905cffad4cc6612b81722a0d1"
     },
     {
-      "path": "zcu102_rev1_0_schematic_ti_mirror.pdf",
+      "path": "bench/20261111_binary_time/power_rails_audit/zcu102_rev1_0_schematic_ti_mirror.pdf",
       "bytes": 4793028,
       "sha256": "8eca2e0a17ff4e27763e11a02ee2886ead5e401d4e8baf18d4c4d8896042b5c2"
     }

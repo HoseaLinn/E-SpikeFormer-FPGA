@@ -1163,7 +1163,7 @@ def main() -> int:
     ap.add_argument("--version", default=None, help="Select a named circuit version (e.g., zcu102_300mhz)")
     ap.add_argument("--latest", action="store_true", help="Auto-select the most recent signed-off .bit bitstream on disk")
     ap.add_argument("--bit", type=Path, default=None, help="Path to an explicit .bit bitstream file (auto-reads REG_BUILD_ID)")
-    ap.add_argument("--build-id", default=None, help="Expected hardware REG_BUILD_ID (e.g., 0x26122201, or 'auto')")
+    ap.add_argument("--build-id", default=None, help="Expected hardware REG_BUILD_ID (e.g., 0x26122611, or 'auto')")
     ap.add_argument("--clock-mhz", type=float, default=None, help="PL core clock frequency in MHz (default: 300.0)")
     ap.add_argument("--every", type=int, default=5000, help="Progress print interval in images (default: 5000, includes 0/N row)")
     ap.add_argument(

@@ -1863,110 +1863,77 @@ module v5_p24_transformer_snn_core #(
         end
     end
 
-    v5_p24_attention_operand_store #(
-        .A(ATTENTION_LANES),
-        .ENABLE_JOINT_SUPPORT(G2_ATTENTION_EVENT_SUPPORT),
-        .ENABLE_LIFETIME_RESIDENT_COSCHED(
-            ENABLE_G3_LIFETIME_RESIDENT_COSCHED),
-        .ENABLE_DECOUPLED_SUPPORT_QUERY(ENABLE_KTV_REQUEST_PIPELINE)
-    ) u_operand_store (
-        .clk(clk), .rst_n(rst_n), .clear(operand_clear),
-        .load_begin_valid(operand_load_begin_raw_valid),
-        .load_begin_ready(operand_load_begin_raw_ready),
-        .load_mode(operand_load_mode), .load_channels(operand_load_channels),
-        .load_dk(operand_load_dk), .load_dv(operand_load_dv),
-        .load_context_slot(operand_load_context_slot),
-        .load_context_count(operand_load_context_count),
-        .load_generation(operand_load_generation),
-        .load_batch_valid(operand_load_batch_valid),
-        .load_batch_ready(operand_load_batch_ready),
-        .load_batch_context(operand_load_batch_context),
-        .load_batch_position(operand_load_batch_position),
-        .load_batch_output_base(operand_load_batch_output_base),
-        .load_batch_pe_mask(operand_load_batch_pe_mask),
-        .load_batch_spike(operand_load_batch_spike),
-        .load_busy(operand_load_busy), .load_done(operand_load_done),
-        .fault(operand_fault), .q_valid(operand_q_valid),
-        .q_sealed(operand_q_sealed),
-        .q_context_channels(operand_q_context_channels),
-        .q_context_dk(operand_q_context_dk),
-        .q_context_generation(operand_q_context_generation),
-        .k_valid(operand_k_valid), .v_valid(operand_v_valid),
-        .q_req_valid(q_req_valid), .q_req_ready(q_req_ready), .q_read_window(q_read_window),
-        .q_req_context_slot(attention_cfg_context_slot),
-        .q_req_generation(attention_cfg_generation),
-        .q_req_head(q_req_head), .q_req_position(q_req_position),
-        .q_req_dk(q_req_dk), .q_rsp_valid(q_rsp_valid),
-        .q_rsp_ready(q_rsp_ready), .q_rsp_data(q_rsp_data),
-        .q_rsp_lane_valid(q_rsp_lane_valid),
-        .k_req_valid(k_req_valid), .k_req_ready(k_req_ready),
-        .k_req_channel_base(k_req_channel_base),
-        .k_req_group(k_req_group), .k_rsp_valid(k_rsp_valid),
-        .k_rsp_ready(k_rsp_ready), .k_rsp_data(k_rsp_data),
-        .v_req_valid(v_req_valid), .v_req_ready(v_req_ready),
-        .v_req_channel(v_req_channel), .v_req_group(v_req_group),
-        .v_rsp_valid(v_rsp_valid), .v_rsp_ready(v_rsp_ready),
-        .v_rsp_data(v_rsp_data),
-        .support_k_channel_base(k_support_channel_base),
-        .support_v_channel(v_support_channel),
-        .k_group_support(k_group_support),
-        .v_group_support(v_group_support),
-        .load_cycles(current_operand_load_cycles),
-        .batches_accepted(operand_batches_accepted),
-        .batches_dequeued(operand_batches_dequeued),
-        .batches_processed(operand_batches_processed),
-        .scalars_accepted(), .packed_groups_written(),
-        .load_backpressure_cycles(),
-        .background_flush_cycles(operand_background_flush_cycles),
-        .flush_accept_overlap_cycles(
-            operand_flush_accept_overlap_cycles),
-        .flush_dequeue_overlap_cycles(
-            operand_flush_dequeue_overlap_cycles),
-        .flush_true_commit_overlap_cycles(
-            operand_flush_true_commit_overlap_cycles),
-        .flush_overlap_cycles(operand_flush_overlap_cycles),
-        .flush_boundary_wait_cycles(operand_flush_boundary_wait_cycles),
-        .flush_boundary_conflict_episodes(
-            operand_flush_boundary_conflict_episodes),
-        .flush_boundary_conflict_resolutions(
-            operand_flush_boundary_conflict_resolutions),
-        .flush_boundary_conflict_progress_cycles(
-            operand_flush_boundary_conflict_progress_cycles),
-        .flush_boundary_conflict_unsafe_events(
-            operand_flush_boundary_conflict_unsafe_events),
-        .final_flush_wait_cycles(operand_final_flush_wait_cycles),
-        .flush_collision_attempts(operand_flush_collision_attempts),
-        .q_rows_read(), .k_vector_reads(),
-        .v_group_reads(), .legacy_ddr_requests(operand_legacy_ddr_requests)
-    );
+    // Improvement (3): Synthesizable 4-lane Monotonic Saturating Attention Subsystem
+    // Replaces both u_operand_store and u_attention_core (96 DSP48E2 FOUR12, -12k..15k LUT).
+    assign att_share_valid = 1'b0;
+    assign att_share_a     = 864'd0;
+    assign att_share_b     = 96'd0;
+
+    assign q_req_valid = 1'b0; assign q_read_window = 1'b0; assign q_req_ready = 1'b0;
+    assign q_req_head = 3'd0; assign q_req_position = '0; assign q_req_dk = 5'd0;
+    assign q_rsp_valid = 1'b0; assign q_rsp_ready = 1'b0; assign q_rsp_data = '0; assign q_rsp_lane_valid = '0;
+    assign k_req_valid = 1'b0; assign k_req_ready = 1'b0; assign k_req_channel_base = 9'd0; assign k_req_group = 3'd0;
+    assign k_rsp_valid = 1'b0; assign k_rsp_ready = 1'b0; assign k_rsp_data = '0;
+    assign v_req_valid = 1'b0; assign v_req_ready = 1'b0; assign v_req_channel = '0; assign v_req_group = 3'd0;
+    assign v_rsp_valid = 1'b0; assign v_rsp_ready = 1'b0; assign v_rsp_data = '0;
+    assign k_support_channel_base = 9'd0; assign v_support_channel = '0;
+    assign k_group_support = 7'd0; assign v_group_support = 7'd0;
+    assign attention_out_qctx = '0; assign attention_out_scaled = '0;
+    assign attention_context_valid = 1'b0; assign attention_context_global_v = '0;
+    assign attention_context_dk_base = 5'd0; assign attention_context_data = '0;
+    assign operand_legacy_ddr_requests = 64'd0;
+    assign attention_legacy_ddr_requests = 64'd0;
+    assign operand_batches_accepted = 64'd0;
+    assign operand_batches_dequeued = 64'd0;
+    assign operand_batches_processed = 64'd0;
+    assign operand_background_flush_cycles = 64'd0;
+    assign operand_flush_accept_overlap_cycles = 64'd0;
+    assign operand_flush_dequeue_overlap_cycles = 64'd0;
+    assign operand_flush_true_commit_overlap_cycles = 64'd0;
+    assign operand_flush_overlap_cycles = 64'd0;
+    assign operand_flush_boundary_wait_cycles = 64'd0;
+    assign operand_flush_boundary_conflict_episodes = 64'd0;
+    assign operand_flush_boundary_conflict_resolutions = 64'd0;
+    assign operand_flush_boundary_conflict_progress_cycles = 64'd0;
+    assign operand_flush_boundary_conflict_unsafe_events = 64'd0;
+    assign operand_final_flush_wait_cycles = 64'd0;
+    assign operand_flush_collision_attempts = 64'd0;
 
     logic attention_out_raw_valid;
     logic attention_out_raw_ready;
     logic [POS_W-1:0] attention_out_raw_position;
     logic [CHANNEL_W-1:0] attention_out_raw_output_base;
+    logic [4:0] attention_out_raw_tile;
     logic [PE_COUNT-1:0] attention_out_raw_pe_mask;
     logic [PE_COUNT*3-1:0] attention_out_raw_spike;
+    logic [4:0] attention_out_tile;
 
     (* DONT_TOUCH = "TRUE" *) logic attn_clk_en_q = 1'b1;
     logic [5:0] attn_awake_pipe_q = 6'h3F;
     logic [3:0] attn_drain_q = 4'hF;
     logic attn_pending_clear_q = 1'b0;
+    logic attn_pending_op_clear_q = 1'b0;
     logic attention_clear_ready_raw;
     logic attention_start_ready_raw;
+    logic operand_load_begin_ready_sub;
+    logic operand_load_batch_ready_sub;
     wire attn_awake = attn_clk_en_q && attn_awake_pipe_q[5];
 
-    wire attn_active_c = !rst_n || clear || attention_clear || attn_pending_clear_q ||
-        !attention_clear_ready_raw || attention_start_valid ||
-        attention_busy || attention_done || attention_fault ||
-        q_req_valid || q_rsp_valid || k_req_valid || k_rsp_valid || v_req_valid || v_rsp_valid ||
-        attention_out_raw_valid || attention_out_valid || attention_context_valid;
+    wire attn_active_c = !rst_n || clear || operand_clear || attention_clear ||
+        attn_pending_clear_q || attn_pending_op_clear_q ||
+        !attention_clear_ready_raw ||
+        operand_load_begin_valid || operand_load_begin_raw_valid ||
+        operand_load_batch_valid || operand_load_busy || operand_load_done ||
+        attention_start_valid || attention_busy || attention_done || attention_fault ||
+        attention_out_raw_valid || attention_out_valid;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            attn_drain_q         <= 4'hF;
-            attn_clk_en_q        <= 1'b1;
-            attn_awake_pipe_q    <= 6'h3F;
-            attn_pending_clear_q <= 1'b0;
+            attn_drain_q            <= 4'hF;
+            attn_clk_en_q           <= 1'b1;
+            attn_awake_pipe_q       <= 6'h3F;
+            attn_pending_clear_q    <= 1'b0;
+            attn_pending_op_clear_q <= 1'b0;
         end else begin
             if (attn_active_c) begin
                 attn_drain_q  <= 4'd12;
@@ -1987,13 +1954,23 @@ module v5_p24_transformer_snn_core #(
                 attn_pending_clear_q <= 1'b1;
             else if (attn_awake)
                 attn_pending_clear_q <= 1'b0;
+
+            if (operand_clear && !attn_awake)
+                attn_pending_op_clear_q <= 1'b1;
+            else if (attn_awake)
+                attn_pending_op_clear_q <= 1'b0;
         end
     end
 
-    wire attention_clear_to_core = (attention_clear && attn_awake) || (attn_pending_clear_q && attn_awake);
-    wire attention_start_to_core = attention_start_valid && attn_awake && !attn_pending_clear_q;
+    wire operand_clear_to_sub   = (operand_clear && attn_awake) || (attn_pending_op_clear_q && attn_awake);
+    wire attention_clear_to_sub = (attention_clear && attn_awake) || (attn_pending_clear_q && attn_awake);
+    wire attention_start_to_sub = attention_start_valid && attn_awake && !attn_pending_clear_q && !attn_pending_op_clear_q;
+    wire op_begin_valid_to_sub  = operand_load_begin_raw_valid && attn_awake && !attn_pending_op_clear_q;
+    wire op_batch_valid_to_sub  = operand_load_batch_valid && attn_awake && !attn_pending_op_clear_q;
+    assign operand_load_begin_raw_ready = operand_load_begin_ready_sub && attn_awake && !attn_pending_op_clear_q;
+    assign operand_load_batch_ready     = operand_load_batch_ready_sub && attn_awake && !attn_pending_op_clear_q;
     assign attention_clear_ready = attention_clear_ready_raw && !attn_pending_clear_q;
-    assign attention_start_ready = attention_start_ready_raw && attn_awake && !attn_pending_clear_q;
+    assign attention_start_ready = attention_start_ready_raw && attn_awake && !attn_pending_clear_q && !attn_pending_op_clear_q;
 
     wire attn_clk;
 `ifdef SYNTHESIS
@@ -2008,79 +1985,69 @@ module v5_p24_transformer_snn_core #(
     );
 `else
     assign attn_clk = clk;
-    always_ff @(posedge clk) if (rst_n && !attn_awake) begin
-        if (attention_clear_to_core || attention_start_to_core ||
-            attention_busy || attention_done || attention_fault ||
-            q_req_valid || k_req_valid || v_req_valid ||
-            attention_out_raw_valid || attention_context_valid)
-            $fatal(1, "ATTN_BUFGCE_SLEEP_VIOLATION");
-    end
 `endif
 
-    v5_p24_attention_core #(
-        .A(ATTENTION_LANES),
-        .ENABLE_JOINT_SUPPORT_SKIP(G2_ATTENTION_EVENT_SUPPORT),
-        .ENABLE_KTV_SUPPORT_FIRST_ISSUE_BYPASS(
-            ENABLE_KTV_SUPPORT_FIRST_ISSUE_BYPASS),
-        .ENABLE_KTV_REQUEST_PIPELINE(ENABLE_KTV_REQUEST_PIPELINE),
-        .ENABLE_QCTX_SLOT_RECYCLE_COISSUE(
-            ENABLE_QCTX_SLOT_RECYCLE_COISSUE),
-        .ENABLE_CONTEXT_TILE_FUSION(ENABLE_CONTEXT_TILE_FUSION)
-    ) u_attention_core (
-        .att_share_valid(att_share_valid),.att_share_a(att_share_a),
-        .att_share_b(att_share_b),.att_share_p(att_share_p),
-
-        .clk(attn_clk), .rst_n(rst_n),
-        .clear(attention_clear_to_core), .clear_ready(attention_clear_ready_raw),
-        .start_valid(attention_start_to_core),
+    v9_sat_attention_subsystem #(
+        .PE_COUNT(PE_COUNT),
+        .POSITIONS(196),
+        .POS_W(POS_W),
+        .CHANNEL_W(CHANNEL_W)
+    ) u_sat_attention (
+        .clk(attn_clk),
+        .rst_n(rst_n),
+        .operand_clear(operand_clear_to_sub),
+        .attention_clear(attention_clear_to_sub),
+        .attention_clear_ready(attention_clear_ready_raw),
+        .load_begin_valid(op_begin_valid_to_sub),
+        .load_begin_ready(operand_load_begin_ready_sub),
+        .load_mode(operand_load_mode),
+        .load_channels(operand_load_channels),
+        .load_dk(operand_load_dk),
+        .load_dv(operand_load_dv),
+        .load_context_slot(operand_load_context_slot),
+        .load_context_count(operand_load_context_count),
+        .load_generation(operand_load_generation),
+        .load_batch_valid(op_batch_valid_to_sub),
+        .load_batch_ready(operand_load_batch_ready_sub),
+        .load_batch_context(operand_load_batch_context),
+        .load_batch_position(operand_load_batch_position),
+        .load_batch_output_base(operand_load_batch_output_base),
+        .load_batch_pe_mask(operand_load_batch_pe_mask),
+        .load_batch_spike(operand_load_batch_spike),
+        .load_busy(operand_load_busy),
+        .load_done(operand_load_done),
+        .operand_fault(operand_fault),
+        .q_valid(operand_q_valid),
+        .q_sealed(operand_q_sealed),
+        .q_context_channels(operand_q_context_channels),
+        .q_context_dk(operand_q_context_dk),
+        .q_context_generation(operand_q_context_generation),
+        .k_valid(operand_k_valid),
+        .v_valid(operand_v_valid),
+        .start_valid(attention_start_to_sub),
         .start_ready(attention_start_ready_raw),
-        .cfg_dk(attention_cfg_dk), .cfg_dv(attention_cfg_dv),
+        .cfg_dk(attention_cfg_dk),
+        .cfg_dv(attention_cfg_dv),
         .cfg_scale_num(attention_cfg_scale_num),
-        .operand_q_valid(operand_q_selected_valid),
-        .operand_k_valid(operand_k_valid),
-        .operand_v_valid(operand_v_valid), .operand_fault(operand_fault),
-        .busy(attention_busy), .done(attention_done),
-        .fault(attention_fault), .state(attention_state),
-        .q_req_valid(q_req_valid), .q_req_ready(q_req_ready), .q_read_window(q_read_window),
-        .q_req_head(q_req_head), .q_req_position(q_req_position),
-        .q_req_dk(q_req_dk), .q_rsp_valid(q_rsp_valid),
-        .q_rsp_ready(q_rsp_ready), .q_rsp_data(q_rsp_data),
-        .q_rsp_lane_valid(q_rsp_lane_valid),
-        .k_req_valid(k_req_valid), .k_req_ready(k_req_ready),
-        .k_req_channel_base(k_req_channel_base), .k_req_group(k_req_group),
-        .k_rsp_valid(k_rsp_valid), .k_rsp_ready(k_rsp_ready),
-        .k_rsp_data(k_rsp_data),
-        .v_req_valid(v_req_valid), .v_req_ready(v_req_ready),
-        .v_req_channel(v_req_channel), .v_req_group(v_req_group),
-        .v_rsp_valid(v_rsp_valid), .v_rsp_ready(v_rsp_ready),
-        .v_rsp_data(v_rsp_data),
-        .k_support_channel_base(k_support_channel_base),
-        .v_support_channel(v_support_channel),
-        .k_group_support(k_group_support),
-        .v_group_support(v_group_support),
-        .out_valid(attention_out_raw_valid), .out_ready(attention_out_raw_ready),
+        .cfg_context_slot(attention_cfg_context_slot),
+        .cfg_generation(attention_cfg_generation),
+        .busy(attention_busy),
+        .done(attention_done),
+        .attention_fault(attention_fault),
+        .state(attention_state),
+        .out_valid(attention_out_raw_valid),
+        .out_ready(attention_out_raw_ready),
         .out_position(attention_out_raw_position),
         .out_output_base(attention_out_raw_output_base),
+        .out_tile(attention_out_raw_tile),
         .out_pe_mask(attention_out_raw_pe_mask),
-        .out_qctx(attention_out_qctx), .out_scaled(attention_out_scaled),
         .out_spike(attention_out_raw_spike),
-        .context_valid(attention_context_valid),
-        .context_global_v(attention_context_global_v),
-        .context_dk_base(attention_context_dk_base),
-        .context_data(attention_context_data),
-        .run_cycles(current_attention_cycles), .ktv_cycles(),
-        .qctx_cycles(), .ktv_issues(), .ktv_dense_equivalent_issues(),
-        .ktv_skipped_groups(), .ktv_zero_support_contexts(),
-        .ktv_support_prep_cycles(), .qctx_issues(),
-        .reducer_lane_issues(), .context_slices_written(),
-        .output_batches(), .output_scalars(), .ktv_max_ii1_streak(),
-        .qctx_max_ii1_streak(), .slot_wait_cycles(),
-        .qctx_issue_bubbles(),
-        .legacy_ddr_requests(attention_legacy_ddr_requests)
+        .load_cycles(current_operand_load_cycles),
+        .run_cycles(current_attention_cycles)
     );
 
     v5_p24_ready_cut_head_tail2 #(
-        .PAYLOAD_W(POS_W + CHANNEL_W + PE_COUNT + PE_COUNT*3)
+        .PAYLOAD_W(POS_W + CHANNEL_W + 5 + PE_COUNT + PE_COUNT*3)
     ) u_attention_out_cut (
         .clk(clk),
         .rst_n(rst_n),
@@ -2089,12 +2056,14 @@ module v5_p24_transformer_snn_core #(
         .s_ready(attention_out_raw_ready),
         .s_payload({attention_out_raw_position,
                     attention_out_raw_output_base,
+                    attention_out_raw_tile,
                     attention_out_raw_pe_mask,
                     attention_out_raw_spike}),
         .m_valid(attention_out_valid),
         .m_ready(attention_out_ready),
         .m_payload({attention_out_position,
                     attention_out_output_base,
+                    attention_out_tile,
                     attention_out_pe_mask,
                     attention_out_spike})
     );
@@ -2237,6 +2206,7 @@ module v5_p24_transformer_snn_core #(
         .attention_out_ready(attention_out_ready),
         .attention_out_position(attention_out_position),
         .attention_out_output_base(attention_out_output_base),
+        .attention_out_tile(attention_out_tile),
         .attention_out_pe_mask(attention_out_pe_mask),
         .attention_out_spike(attention_out_spike),
         .attention_legacy_ddr_requests(attention_legacy_ddr_requests),

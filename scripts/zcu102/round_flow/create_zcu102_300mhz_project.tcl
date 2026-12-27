@@ -24,9 +24,11 @@ set rtl_sources [list \
     "$repo_root/rtl/v5_op05_exact_p8_tail_array.sv" \
     "$repo_root/rtl/v5_op05_p24p8_e32_result_path.sv" \
     "$repo_root/rtl/v5_p24_activation_replay_shell.sv" \
-    "$repo_root/rtl/v5_p24_attention_core.sv" \
-    "$repo_root/rtl/v5_p24_attention_operand_store.sv" \
-    "$repo_root/rtl/v5_p24_attention_reduce32x4.sv" \
+    "$repo_root/rtl/v9_acc4x12.sv" \
+    "$repo_root/rtl/v9_sat_event_lane.sv" \
+    "$repo_root/rtl/v9_sat_attention_subsystem.sv" \
+    "$repo_root/rtl/v10_axi_r_slice.sv" \
+    "$repo_root/rtl/v10_raster_pair_feeder.sv" \
     "$repo_root/rtl/v5_p24_batch_result_postprocess.sv" \
     "$repo_root/rtl/v5_p24_batch_result_store_router.sv" \
     "$repo_root/rtl/v5_p24_compact_tile_streamer.sv" \

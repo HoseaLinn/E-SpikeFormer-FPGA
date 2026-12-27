@@ -1025,9 +1025,9 @@ if {$ce_min_setup < 0.0 || $ce_min_hold < 0.0} {
 }
 
 set dsps [llength [get_cells -hierarchical -filter {REF_NAME == DSP48E2}]]
-# 744 Conv + 84 Stem + 504 Transformer + 14 auxiliary = 1,346 DSP48E2.
-set minimum_dsps 1332
-set maximum_dsps 1350
+# 744 Conv + 86 Stem + 504 Transformer + 96 FOUR12 attention + 12 aux = 1,442 DSP48E2.
+set minimum_dsps 1430
+set maximum_dsps 1450
 if {$dsps > $maximum_dsps || $dsps < $minimum_dsps} {error "Unexpected DSP count: $dsps"}
 if {abs([get_property PERIOD $main_clk] - 3.333333333) > 0.002} {error "Wrong core frequency"}
 write_bitstream -force "$output/spikformer_300mhz_${round_tag}.bit"

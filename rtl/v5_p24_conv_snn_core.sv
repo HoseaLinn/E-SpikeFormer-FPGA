@@ -142,6 +142,7 @@ module v5_p24_conv_snn_core #(
     // Campaign-stable op5/10/11/15/16 diagnostic mask. Descriptor loading
     // and execution must observe the same value; unconnected means all on.
     input  tri1 [4:0] winograd_layer_enable,
+    input  tri0 [2:0] wino_abl_ctrl,
 
     // Descriptor RAM.  Descriptors are immutable after input_prepare begins.
     input  logic desc_wr_valid,
@@ -1542,7 +1543,7 @@ module v5_p24_conv_snn_core #(
     wire current_dual_position = (ENABLE_DUAL_POSITION != 0) &&
         (ENABLE_ACTIVATION_ZERO_GROUP_SKIP == 0) &&
         (ENABLE_G2_EXACT_EVENT_SUPPORT == 0) &&
-        !cur_depthwise_q && !current_winograd_f23 && !w2d_for_slot(OP_W'(cur_logical_op_q)) &&
+        !cur_depthwise_q && !current_winograd_f23 && (wino_abl_ctrl[2] || !w2d_for_slot(OP_W'(cur_logical_op_q))) &&
         (cur_input_channels_q != CHANNEL_W'(3)) &&
         (cur_group_count_q >= GROUP_COUNT_W'(2)) &&
         !cur_output_w_q[0] && !cur_positions_q[0] &&
@@ -2060,6 +2061,7 @@ module v5_p24_conv_snn_core #(
         .cfg_group_count(cur_group_count_q),
         .cfg_dual_position(current_dual_position),
         .cfg_winograd_f23(current_winograd_f23),
+        .wino_abl_ctrl(wino_abl_ctrl),
         .cfg_kernel_size(cur_kernel_size_q),
         .cfg_stride(cur_stride_q),
         .cfg_padding(cur_padding_q),
@@ -2658,6 +2660,7 @@ module v5_p24_conv_snn_core #(
                 .cfg_group_count(cur_group_count_q),
         .cfg_dual_position((ENABLE_PAIRED_CONV_BORROW == 0) && current_dual_position),
         .cfg_winograd_f23(current_winograd_f23),
+                .wino_abl_ctrl(wino_abl_ctrl),
                 .cfg_depthwise(cur_depthwise_q),
                 .cfg_output_base(current_output_base),
                 .cfg_tile_tag(current_tile_tag),

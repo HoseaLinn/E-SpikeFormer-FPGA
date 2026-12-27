@@ -1,5 +1,5 @@
 ﻿<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
-<EDKSYSTEM EDWVERSION="1.2" TIMESTAMP="Mon Dec 21 20:46:03 2026" VIVADOVERSION="2025.1">
+<EDKSYSTEM EDWVERSION="1.2" TIMESTAMP="Fri Dec 25 22:42:48 2026" VIVADOVERSION="2025.1">
 
   <SYSTEMINFO ARCH="zynquplus" BOARD="xilinx.com:zcu102:part0:3.4" DEVICE="xczu9eg" NAME="zcu102_system" PACKAGE="ffvb1156" SPEEDGRADE="-2"/>
 
@@ -595,7 +595,6 @@
         </PORT>
         <PORT CLKFREQUENCY="299970015" DIR="O" NAME="clk_out1" SIGIS="clk" SIGNAME="clock_gen_clk_out1">
           <CONNECTIONS>
-            <CONNECTION INSTANCE="core" PORT="clk"/>
             <CONNECTION INSTANCE="ps" PORT="maxihpm0_fpd_aclk"/>
             <CONNECTION INSTANCE="ps" PORT="saxihp0_fpd_aclk"/>
             <CONNECTION INSTANCE="ctrl_ic" PORT="ACLK"/>
@@ -608,6 +607,10 @@
             <CONNECTION INSTANCE="hp_width" PORT="s_axi_aclk"/>
             <CONNECTION INSTANCE="ctrl_core_cut" PORT="aclk"/>
             <CONNECTION INSTANCE="reset_gen" PORT="slowest_sync_clk"/>
+            <CONNECTION INSTANCE="core" PORT="clk"/>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_aclk"/>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="aclk"/>
+            <CONNECTION INSTANCE="ps" PORT="saxihp1_fpd_aclk"/>
           </CONNECTIONS>
         </PORT>
         <PORT DIR="O" NAME="locked" SIGIS="undef" SIGNAME="clock_gen_locked">
@@ -630,7 +633,7 @@
       </ADDRESSBLOCKS>
       <PARAMETERS>
         <PARAMETER NAME="ATTENTION_LANES" VALUE="8"/>
-        <PARAMETER NAME="BUILD_ID" VALUE="&quot;00100110000100100010001000000001&quot;"/>
+        <PARAMETER NAME="BUILD_ID" VALUE="&quot;00100110000100100010011000010001&quot;"/>
         <PARAMETER NAME="CONV_DW_TAPS_PER_PE" VALUE="25"/>
         <PARAMETER NAME="CONV_NATIVE_PRODUCT_PE_COUNT" VALUE="-1"/>
         <PARAMETER NAME="CONV_RESULT_JOIN_INPUT_FIFO_DEPTH" VALUE="4"/>
@@ -861,6 +864,96 @@
             <CONNECTION INSTANCE="hp_ic" PORT="S00_AXI_rvalid"/>
           </CONNECTIONS>
         </PORT>
+        <PORT DIR="O" LEFT="31" NAME="m_axi_tf_araddr" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_araddr">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_araddr"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="1" NAME="m_axi_tf_arburst" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arburst">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arburst"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_tf_arcache" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arcache">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arcache"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="5" NAME="m_axi_tf_arid" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="7" NAME="m_axi_tf_arlen" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arlen">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arlen"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_tf_arlock" SIGIS="undef" SIGNAME="core_m_axi_tf_arlock">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arlock"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="2" NAME="m_axi_tf_arprot" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arprot">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arprot"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_tf_arqos" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arqos">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arqos"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_tf_arready" SIGIS="undef" SIGNAME="core_m_axi_tf_arready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_tf_arregion" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arregion">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arregion"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="2" NAME="m_axi_tf_arsize" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arsize">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arsize"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_tf_arvalid" SIGIS="undef" SIGNAME="core_m_axi_tf_arvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_arvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="63" NAME="m_axi_tf_rdata" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_rdata">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_rdata"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="5" NAME="m_axi_tf_rid" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_rid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_rid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_tf_rlast" SIGIS="undef" SIGNAME="core_m_axi_tf_rlast">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_rlast"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_tf_rready" SIGIS="undef" SIGNAME="core_m_axi_tf_rready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_rready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="1" NAME="m_axi_tf_rresp" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_rresp">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_rresp"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_tf_rvalid" SIGIS="undef" SIGNAME="core_m_axi_tf_rvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_rvalid"/>
+          </CONNECTIONS>
+        </PORT>
         <PORT DIR="O" LEFT="63" NAME="m_axi_wdata" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_wdata">
           <CONNECTIONS>
             <CONNECTION INSTANCE="hp_ic" PORT="S00_AXI_wdata"/>
@@ -1054,6 +1147,59 @@
             <PORTMAP LOGICAL="WVALID" PHYSICAL="m_axi_wvalid"/>
           </PORTMAPS>
         </BUSINTERFACE>
+        <BUSINTERFACE BUSNAME="core_m_axi_tf" DATAWIDTH="64" NAME="m_axi_tf" TYPE="MASTER" VLNV="xilinx.com:interface:aximm:1.0">
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+          <PARAMETER NAME="ARUSER_WIDTH" VALUE="1"/>
+          <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="CLK_DOMAIN" VALUE="zcu102_system_clock_gen_0_clk_out1"/>
+          <PARAMETER NAME="DATA_WIDTH" VALUE="64"/>
+          <PARAMETER NAME="FREQ_HZ" VALUE="299970015"/>
+          <PARAMETER NAME="HAS_BRESP" VALUE="0"/>
+          <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+          <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+          <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+          <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+          <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+          <PARAMETER NAME="HAS_REGION" VALUE="1"/>
+          <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_WSTRB" VALUE="0"/>
+          <PARAMETER NAME="ID_WIDTH" VALUE="6"/>
+          <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
+          <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="256"/>
+          <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="8"/>
+          <PARAMETER NAME="NUM_READ_THREADS" VALUE="1"/>
+          <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="2"/>
+          <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="1"/>
+          <PARAMETER NAME="PHASE" VALUE="0.0"/>
+          <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+          <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+          <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+          <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+          <PORTMAPS>
+            <PORTMAP LOGICAL="ARADDR" PHYSICAL="m_axi_tf_araddr"/>
+            <PORTMAP LOGICAL="ARBURST" PHYSICAL="m_axi_tf_arburst"/>
+            <PORTMAP LOGICAL="ARCACHE" PHYSICAL="m_axi_tf_arcache"/>
+            <PORTMAP LOGICAL="ARID" PHYSICAL="m_axi_tf_arid"/>
+            <PORTMAP LOGICAL="ARLEN" PHYSICAL="m_axi_tf_arlen"/>
+            <PORTMAP LOGICAL="ARLOCK" PHYSICAL="m_axi_tf_arlock"/>
+            <PORTMAP LOGICAL="ARPROT" PHYSICAL="m_axi_tf_arprot"/>
+            <PORTMAP LOGICAL="ARQOS" PHYSICAL="m_axi_tf_arqos"/>
+            <PORTMAP LOGICAL="ARREADY" PHYSICAL="m_axi_tf_arready"/>
+            <PORTMAP LOGICAL="ARREGION" PHYSICAL="m_axi_tf_arregion"/>
+            <PORTMAP LOGICAL="ARSIZE" PHYSICAL="m_axi_tf_arsize"/>
+            <PORTMAP LOGICAL="ARVALID" PHYSICAL="m_axi_tf_arvalid"/>
+            <PORTMAP LOGICAL="RDATA" PHYSICAL="m_axi_tf_rdata"/>
+            <PORTMAP LOGICAL="RID" PHYSICAL="m_axi_tf_rid"/>
+            <PORTMAP LOGICAL="RLAST" PHYSICAL="m_axi_tf_rlast"/>
+            <PORTMAP LOGICAL="RREADY" PHYSICAL="m_axi_tf_rready"/>
+            <PORTMAP LOGICAL="RRESP" PHYSICAL="m_axi_tf_rresp"/>
+            <PORTMAP LOGICAL="RVALID" PHYSICAL="m_axi_tf_rvalid"/>
+          </PORTMAPS>
+        </BUSINTERFACE>
         <BUSINTERFACE BUSNAME="ctrl_core_cut_M_AXI" DATAWIDTH="32" NAME="s_axi" TYPE="SLAVE" VLNV="xilinx.com:interface:aximm:1.0">
           <PARAMETER NAME="ADDR_WIDTH" VALUE="12"/>
           <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
@@ -1109,6 +1255,7 @@
       </BUSINTERFACES>
       <MEMORYMAP>
         <MEMRANGE ADDRESSBLOCK="HP0_DDR_LOW" BASENAME="C_BASEADDR" BASEVALUE="0x00000000" HIGHNAME="C_HIGHADDR" HIGHVALUE="0x3FFFFFFF" INSTANCE="ps" IS_DATA="TRUE" IS_INSTRUCTION="TRUE" MASTERBUSINTERFACE="m_axi" MEMTYPE="MEMORY" SLAVEBUSINTERFACE="S_AXI_HP0_FPD"/>
+        <MEMRANGE ADDRESSBLOCK="HP1_DDR_LOW" BASENAME="C_BASEADDR" BASEVALUE="0x00000000" HIGHNAME="C_HIGHADDR" HIGHVALUE="0x3FFFFFFF" INSTANCE="ps" IS_DATA="TRUE" IS_INSTRUCTION="TRUE" MASTERBUSINTERFACE="m_axi_tf" MEMTYPE="MEMORY" SLAVEBUSINTERFACE="S_AXI_HP1_FPD"/>
       </MEMORYMAP>
       <PERIPHERALS>
         <PERIPHERAL INSTANCE="ps"/>
@@ -5686,7 +5833,7 @@
         <PARAMETER NAME="PSU__PROTECTION__FPD_SEGMENTS" VALUE="SA:0xFD1A0000; SIZE:1280; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD000000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD010000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD020000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD030000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD040000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD050000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD610000; SIZE:512; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFD5D0000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware|SA:0xFD1A0000 ; SIZE:1280; UNIT:KB; RegionTZ:Secure ; WrAllowed:Read/Write; subsystemId:Secure Subsystem"/>
         <PARAMETER NAME="PSU__PROTECTION__LOCK_UNUSED_SEGMENTS" VALUE="0"/>
         <PARAMETER NAME="PSU__PROTECTION__LPD_SEGMENTS" VALUE="SA:0xFF980000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFF5E0000; SIZE:2560; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFFCC0000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFF180000; SIZE:768; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFF410000; SIZE:640; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFFA70000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware| SA:0xFF9A0000; SIZE:64; UNIT:KB; RegionTZ:Secure; WrAllowed:Read/Write; subsystemId:PMU Firmware|SA:0xFF5E0000 ; SIZE:2560; UNIT:KB; RegionTZ:Secure ; WrAllowed:Read/Write; subsystemId:Secure Subsystem|SA:0xFFCC0000 ; SIZE:64; UNIT:KB; RegionTZ:Secure ; WrAllowed:Read/Write; subsystemId:Secure Subsystem|SA:0xFF180000 ; SIZE:768; UNIT:KB; RegionTZ:Secure ; WrAllowed:Read/Write; subsystemId:Secure Subsystem|SA:0xFF9A0000 ; SIZE:64; UNIT:KB; RegionTZ:Secure ; WrAllowed:Read/Write; subsystemId:Secure Subsystem"/>
-        <PARAMETER NAME="PSU__PROTECTION__MASTERS" VALUE="USB1:NonSecure;0|USB0:NonSecure;0|S_AXI_LPD:NA;0|S_AXI_HPC1_FPD:NA;0|S_AXI_HPC0_FPD:NA;0|S_AXI_HP3_FPD:NA;0|S_AXI_HP2_FPD:NA;0|S_AXI_HP1_FPD:NA;0|S_AXI_HP0_FPD:NA;1|S_AXI_ACP:NA;0|S_AXI_ACE:NA;0|SD1:NonSecure;1|SD0:NonSecure;0|SATA1:NonSecure;0|SATA0:NonSecure;0|RPU1:Secure;1|RPU0:Secure;1|QSPI:NonSecure;0|PMU:NA;1|PCIe:NonSecure;0|NAND:NonSecure;0|LDMA:NonSecure;1|GPU:NonSecure;1|GEM3:NonSecure;0|GEM2:NonSecure;0|GEM1:NonSecure;0|GEM0:NonSecure;0|FDMA:NonSecure;1|DP:NonSecure;0|DAP:NA;1|Coresight:NA;1|CSU:NA;1|APU:NA;1"/>
+        <PARAMETER NAME="PSU__PROTECTION__MASTERS" VALUE="USB1:NonSecure;0|USB0:NonSecure;0|S_AXI_LPD:NA;0|S_AXI_HPC1_FPD:NA;0|S_AXI_HPC0_FPD:NA;0|S_AXI_HP3_FPD:NA;0|S_AXI_HP2_FPD:NA;0|S_AXI_HP1_FPD:NA;1|S_AXI_HP0_FPD:NA;1|S_AXI_ACP:NA;0|S_AXI_ACE:NA;0|SD1:NonSecure;1|SD0:NonSecure;0|SATA1:NonSecure;0|SATA0:NonSecure;0|RPU1:Secure;1|RPU0:Secure;1|QSPI:NonSecure;0|PMU:NA;1|PCIe:NonSecure;0|NAND:NonSecure;0|LDMA:NonSecure;1|GPU:NonSecure;1|GEM3:NonSecure;0|GEM2:NonSecure;0|GEM1:NonSecure;0|GEM0:NonSecure;0|FDMA:NonSecure;1|DP:NonSecure;0|DAP:NA;1|Coresight:NA;1|CSU:NA;1|APU:NA;1"/>
         <PARAMETER NAME="PSU__PROTECTION__MASTERS_TZ" VALUE="GEM0:NonSecure|SD1:NonSecure|GEM2:NonSecure|GEM1:NonSecure|GEM3:NonSecure|PCIe:NonSecure|DP:NonSecure|NAND:NonSecure|GPU:NonSecure|USB1:NonSecure|USB0:NonSecure|LDMA:NonSecure|FDMA:NonSecure|QSPI:NonSecure|SD0:NonSecure"/>
         <PARAMETER NAME="PSU__PROTECTION__OCM_SEGMENTS" VALUE="NONE"/>
         <PARAMETER NAME="PSU__PROTECTION__PRESUBSYSTEMS" VALUE="NONE"/>
@@ -5791,7 +5938,7 @@
         <PARAMETER NAME="PSU__S_AXI_GP0__FREQMHZ" VALUE="10"/>
         <PARAMETER NAME="PSU__S_AXI_GP1__FREQMHZ" VALUE="10"/>
         <PARAMETER NAME="PSU__S_AXI_GP2__FREQMHZ" VALUE="299.970015"/>
-        <PARAMETER NAME="PSU__S_AXI_GP3__FREQMHZ" VALUE="10"/>
+        <PARAMETER NAME="PSU__S_AXI_GP3__FREQMHZ" VALUE="299.970015"/>
         <PARAMETER NAME="PSU__S_AXI_GP4__FREQMHZ" VALUE="10"/>
         <PARAMETER NAME="PSU__S_AXI_GP5__FREQMHZ" VALUE="10"/>
         <PARAMETER NAME="PSU__S_AXI_GP6__FREQMHZ" VALUE="10"/>
@@ -5906,7 +6053,7 @@
         <PARAMETER NAME="PSU__USE__S_AXI_GP0" VALUE="0"/>
         <PARAMETER NAME="PSU__USE__S_AXI_GP1" VALUE="0"/>
         <PARAMETER NAME="PSU__USE__S_AXI_GP2" VALUE="1"/>
-        <PARAMETER NAME="PSU__USE__S_AXI_GP3" VALUE="0"/>
+        <PARAMETER NAME="PSU__USE__S_AXI_GP3" VALUE="1"/>
         <PARAMETER NAME="PSU__USE__S_AXI_GP4" VALUE="0"/>
         <PARAMETER NAME="PSU__USE__S_AXI_GP5" VALUE="0"/>
         <PARAMETER NAME="PSU__USE__S_AXI_GP6" VALUE="0"/>
@@ -6309,7 +6456,87 @@
             <CONNECTION INSTANCE="hp_ps_cut" PORT="m_axi_wvalid"/>
           </CONNECTIONS>
         </PORT>
+        <PORT DIR="I" LEFT="48" NAME="saxigp3_araddr" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_araddr">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_araddr"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="1" NAME="saxigp3_arburst" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arburst">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arburst"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="saxigp3_arcache" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arcache">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arcache"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="7" NAME="saxigp3_arlen" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arlen">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arlen"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="saxigp3_arlock" SIGIS="undef" SIGNAME="ps_saxigp3_arlock">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arlock"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="2" NAME="saxigp3_arprot" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arprot">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arprot"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="saxigp3_arqos" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arqos">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arqos"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="saxigp3_arready" SIGIS="undef" SIGNAME="ps_saxigp3_arready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="2" NAME="saxigp3_arsize" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arsize">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arsize"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="saxigp3_arvalid" SIGIS="undef" SIGNAME="ps_saxigp3_arvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_arvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="127" NAME="saxigp3_rdata" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_rdata">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_rdata"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="saxigp3_rlast" SIGIS="undef" SIGNAME="ps_saxigp3_rlast">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_rlast"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="saxigp3_rready" SIGIS="undef" SIGNAME="ps_saxigp3_rready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_rready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="1" NAME="saxigp3_rresp" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_rresp">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_rresp"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="saxigp3_rvalid" SIGIS="undef" SIGNAME="ps_saxigp3_rvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="m_axi_rvalid"/>
+          </CONNECTIONS>
+        </PORT>
         <PORT CLKFREQUENCY="299970015" DIR="I" NAME="saxihp0_fpd_aclk" SIGIS="clk" SIGNAME="clock_gen_clk_out1">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="clock_gen" PORT="clk_out1"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT CLKFREQUENCY="299970015" DIR="I" NAME="saxihp1_fpd_aclk" SIGIS="clk" SIGNAME="clock_gen_clk_out1">
           <CONNECTIONS>
             <CONNECTION INSTANCE="clock_gen" PORT="clk_out1"/>
           </CONNECTIONS>
@@ -6456,6 +6683,56 @@
             <PORTMAP LOGICAL="WVALID" PHYSICAL="saxigp2_wvalid"/>
           </PORTMAPS>
         </BUSINTERFACE>
+        <BUSINTERFACE BUSNAME="tf_ps_cut_M_AXI" DATAWIDTH="128" NAME="S_AXI_HP1_FPD" TYPE="SLAVE" VLNV="xilinx.com:interface:aximm:1.0">
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="49"/>
+          <PARAMETER NAME="ARUSER_WIDTH" VALUE="1"/>
+          <PARAMETER NAME="AWUSER_WIDTH" VALUE="1"/>
+          <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="CLK_DOMAIN" VALUE="zcu102_system_clock_gen_0_clk_out1"/>
+          <PARAMETER NAME="DATA_WIDTH" VALUE="128"/>
+          <PARAMETER NAME="FREQ_HZ" VALUE="299970015"/>
+          <PARAMETER NAME="HAS_BRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+          <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+          <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+          <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+          <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+          <PARAMETER NAME="HAS_REGION" VALUE="0"/>
+          <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_WSTRB" VALUE="1"/>
+          <PARAMETER NAME="ID_WIDTH" VALUE="6"/>
+          <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
+          <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="256"/>
+          <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="16"/>
+          <PARAMETER NAME="NUM_READ_THREADS" VALUE="1"/>
+          <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="16"/>
+          <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="1"/>
+          <PARAMETER NAME="PHASE" VALUE="0.0"/>
+          <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+          <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_WRITE"/>
+          <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+          <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+          <PORTMAPS>
+            <PORTMAP LOGICAL="ARADDR" PHYSICAL="saxigp3_araddr"/>
+            <PORTMAP LOGICAL="ARBURST" PHYSICAL="saxigp3_arburst"/>
+            <PORTMAP LOGICAL="ARCACHE" PHYSICAL="saxigp3_arcache"/>
+            <PORTMAP LOGICAL="ARLEN" PHYSICAL="saxigp3_arlen"/>
+            <PORTMAP LOGICAL="ARLOCK" PHYSICAL="saxigp3_arlock"/>
+            <PORTMAP LOGICAL="ARPROT" PHYSICAL="saxigp3_arprot"/>
+            <PORTMAP LOGICAL="ARQOS" PHYSICAL="saxigp3_arqos"/>
+            <PORTMAP LOGICAL="ARREADY" PHYSICAL="saxigp3_arready"/>
+            <PORTMAP LOGICAL="ARSIZE" PHYSICAL="saxigp3_arsize"/>
+            <PORTMAP LOGICAL="ARVALID" PHYSICAL="saxigp3_arvalid"/>
+            <PORTMAP LOGICAL="RDATA" PHYSICAL="saxigp3_rdata"/>
+            <PORTMAP LOGICAL="RLAST" PHYSICAL="saxigp3_rlast"/>
+            <PORTMAP LOGICAL="RREADY" PHYSICAL="saxigp3_rready"/>
+            <PORTMAP LOGICAL="RRESP" PHYSICAL="saxigp3_rresp"/>
+            <PORTMAP LOGICAL="RVALID" PHYSICAL="saxigp3_rvalid"/>
+          </PORTMAPS>
+        </BUSINTERFACE>
       </BUSINTERFACES>
       <MEMORYMAP>
         <MEMRANGE ADDRESSBLOCK="reg0" BASENAME="C_BASEADDR" BASEVALUE="0xA0000000" HIGHNAME="C_HIGHADDR" HIGHVALUE="0xA0000FFF" INSTANCE="core" IS_DATA="TRUE" IS_INSTRUCTION="TRUE" MASTERBUSINTERFACE="M_AXI_HPM0_FPD" MEMTYPE="REGISTER" SLAVEBUSINTERFACE="s_axi"/>
@@ -6514,7 +6791,6 @@
         <PORT DIR="O" NAME="mb_reset" POLARITY="ACTIVE_HIGH" SIGIS="rst"/>
         <PORT DIR="O" LEFT="0" NAME="peripheral_aresetn" POLARITY="ACTIVE_LOW" RIGHT="0" SIGIS="rst" SIGNAME="reset_gen_peripheral_aresetn">
           <CONNECTIONS>
-            <CONNECTION INSTANCE="core" PORT="rst_n"/>
             <CONNECTION INSTANCE="ctrl_ic" PORT="S00_ARESETN"/>
             <CONNECTION INSTANCE="ctrl_ic" PORT="M00_ARESETN"/>
             <CONNECTION INSTANCE="hp_ic" PORT="S00_ARESETN"/>
@@ -6522,6 +6798,9 @@
             <CONNECTION INSTANCE="hp_ps_cut" PORT="aresetn"/>
             <CONNECTION INSTANCE="hp_width" PORT="s_axi_aresetn"/>
             <CONNECTION INSTANCE="ctrl_core_cut" PORT="aresetn"/>
+            <CONNECTION INSTANCE="core" PORT="rst_n"/>
+            <CONNECTION INSTANCE="tf_width" PORT="s_axi_aresetn"/>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="aresetn"/>
           </CONNECTIONS>
         </PORT>
         <PORT DIR="O" LEFT="0" NAME="peripheral_reset" POLARITY="ACTIVE_HIGH" RIGHT="0" SIGIS="rst"/>
@@ -6532,6 +6811,693 @@
         </PORT>
       </PORTS>
       <BUSINTERFACES/>
+    </MODULE>
+    <MODULE COREREVISION="35" FULLNAME="/tf_ps_cut" HWVERSION="2.1" INSTANCE="tf_ps_cut" IPTYPE="BUS" IS_ENABLE="1" MODCLASS="BUS" MODTYPE="axi_register_slice" VLNV="xilinx.com:ip:axi_register_slice:2.1">
+      <DOCUMENTS>
+        <DOCUMENT SOURCE="http://www.xilinx.com/cgi-bin/docs/ipdoc?c=axi_interconnect;v=v2_1;d=pg059-axi-interconnect.pdf"/>
+      </DOCUMENTS>
+      <PARAMETERS>
+        <PARAMETER NAME="C_AXI_ADDR_WIDTH" VALUE="32"/>
+        <PARAMETER NAME="C_AXI_ARUSER_WIDTH" VALUE="1"/>
+        <PARAMETER NAME="C_AXI_AWUSER_WIDTH" VALUE="1"/>
+        <PARAMETER NAME="C_AXI_BUSER_WIDTH" VALUE="1"/>
+        <PARAMETER NAME="C_AXI_DATA_WIDTH" VALUE="128"/>
+        <PARAMETER NAME="C_AXI_ID_WIDTH" VALUE="1"/>
+        <PARAMETER NAME="C_AXI_PROTOCOL" VALUE="0"/>
+        <PARAMETER NAME="C_AXI_RUSER_WIDTH" VALUE="1"/>
+        <PARAMETER NAME="C_AXI_SUPPORTS_USER_SIGNALS" VALUE="0"/>
+        <PARAMETER NAME="C_AXI_WUSER_WIDTH" VALUE="1"/>
+        <PARAMETER NAME="C_FAMILY" VALUE="zynquplus"/>
+        <PARAMETER NAME="C_NUM_SLR_CROSSINGS" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MASTER_AR" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MASTER_AW" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MASTER_B" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MASTER_R" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MASTER_W" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MIDDLE_AR" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MIDDLE_AW" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MIDDLE_B" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MIDDLE_R" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_MIDDLE_W" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_SLAVE_AR" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_SLAVE_AW" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_SLAVE_B" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_SLAVE_R" VALUE="0"/>
+        <PARAMETER NAME="C_PIPELINES_SLAVE_W" VALUE="0"/>
+        <PARAMETER NAME="C_REG_CONFIG_AR" VALUE="1"/>
+        <PARAMETER NAME="C_REG_CONFIG_AW" VALUE="0"/>
+        <PARAMETER NAME="C_REG_CONFIG_B" VALUE="0"/>
+        <PARAMETER NAME="C_REG_CONFIG_R" VALUE="1"/>
+        <PARAMETER NAME="C_REG_CONFIG_W" VALUE="0"/>
+        <PARAMETER NAME="C_RESERVE_MODE" VALUE="0"/>
+        <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+        <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
+        <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
+        <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+        <PARAMETER NAME="Component_Name" VALUE="zcu102_system_tf_ps_cut_0"/>
+        <PARAMETER NAME="DATA_WIDTH" VALUE="128"/>
+        <PARAMETER NAME="HAS_BRESP" VALUE="1"/>
+        <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+        <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+        <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+        <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+        <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+        <PARAMETER NAME="HAS_REGION" VALUE="1"/>
+        <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+        <PARAMETER NAME="HAS_WSTRB" VALUE="1"/>
+        <PARAMETER NAME="ID_WIDTH" VALUE="0"/>
+        <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="1"/>
+        <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="1"/>
+        <PARAMETER NAME="NUM_READ_THREADS" VALUE="0"/>
+        <PARAMETER NAME="NUM_SLR_CROSSINGS" VALUE="0"/>
+        <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="0"/>
+        <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MASTER_AR" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MASTER_AW" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MASTER_B" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MASTER_R" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MASTER_W" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MIDDLE_AR" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MIDDLE_AW" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MIDDLE_B" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MIDDLE_R" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_MIDDLE_W" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_SLAVE_AR" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_SLAVE_AW" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_SLAVE_B" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_SLAVE_R" VALUE="0"/>
+        <PARAMETER NAME="PIPELINES_SLAVE_W" VALUE="0"/>
+        <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+        <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+        <PARAMETER NAME="REG_AR" VALUE="1"/>
+        <PARAMETER NAME="REG_AW" VALUE="7"/>
+        <PARAMETER NAME="REG_B" VALUE="7"/>
+        <PARAMETER NAME="REG_R" VALUE="1"/>
+        <PARAMETER NAME="REG_W" VALUE="1"/>
+        <PARAMETER NAME="RESERVE_MODE" VALUE="0"/>
+        <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+        <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+        <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+        <PARAMETER NAME="USE_AUTOPIPELINING" VALUE="0"/>
+        <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+        <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+        <PARAMETER NAME="EDK_IPTYPE" VALUE="BUS"/>
+      </PARAMETERS>
+      <PORTS>
+        <PORT CLKFREQUENCY="299970015" DIR="I" NAME="aclk" SIGIS="clk" SIGNAME="clock_gen_clk_out1">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="clock_gen" PORT="clk_out1"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="aresetn" POLARITY="ACTIVE_LOW" SIGIS="rst" SIGNAME="reset_gen_peripheral_aresetn">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="reset_gen" PORT="peripheral_aresetn"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="31" NAME="m_axi_araddr" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_araddr">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_araddr"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="1" NAME="m_axi_arburst" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arburst">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arburst"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_arcache" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arcache">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arcache"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="7" NAME="m_axi_arlen" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arlen">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arlen"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="0" NAME="m_axi_arlock" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arlock">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arlock"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="2" NAME="m_axi_arprot" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arprot">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arprot"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_arqos" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arqos">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arqos"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_arready" SIGIS="undef" SIGNAME="ps_saxigp3_arready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="2" NAME="m_axi_arsize" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_arsize">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arsize"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_arvalid" SIGIS="undef" SIGNAME="ps_saxigp3_arvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_arvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="127" NAME="m_axi_rdata" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_rdata">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_rdata"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_rlast" SIGIS="undef" SIGNAME="ps_saxigp3_rlast">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_rlast"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_rready" SIGIS="undef" SIGNAME="ps_saxigp3_rready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_rready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="1" NAME="m_axi_rresp" RIGHT="0" SIGIS="undef" SIGNAME="ps_saxigp3_rresp">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_rresp"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_rvalid" SIGIS="undef" SIGNAME="ps_saxigp3_rvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="ps" PORT="saxigp3_rvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="31" NAME="s_axi_araddr" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_araddr">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_araddr"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="1" NAME="s_axi_arburst" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arburst">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arburst"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="s_axi_arcache" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arcache">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arcache"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="7" NAME="s_axi_arlen" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arlen">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arlen"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="0" NAME="s_axi_arlock" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arlock">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arlock"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="2" NAME="s_axi_arprot" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arprot">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arprot"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="s_axi_arqos" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arqos">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arqos"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="s_axi_arready" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="s_axi_arregion" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arregion">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arregion"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="2" NAME="s_axi_arsize" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arsize">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arsize"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="s_axi_arvalid" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_arvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="127" NAME="s_axi_rdata" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rdata">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_rdata"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="s_axi_rlast" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rlast">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_rlast"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="s_axi_rready" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_rready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="1" NAME="s_axi_rresp" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rresp">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_rresp"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="s_axi_rvalid" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_width" PORT="m_axi_rvalid"/>
+          </CONNECTIONS>
+        </PORT>
+      </PORTS>
+      <BUSINTERFACES>
+        <BUSINTERFACE BUSNAME="tf_ps_cut_M_AXI" DATAWIDTH="128" NAME="M_AXI" TYPE="MASTER" VLNV="xilinx.com:interface:aximm:1.0">
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+          <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="CLK_DOMAIN" VALUE="zcu102_system_clock_gen_0_clk_out1"/>
+          <PARAMETER NAME="DATA_WIDTH" VALUE="128"/>
+          <PARAMETER NAME="FREQ_HZ" VALUE="299970015"/>
+          <PARAMETER NAME="HAS_BRESP" VALUE="0"/>
+          <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+          <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+          <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+          <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+          <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+          <PARAMETER NAME="HAS_REGION" VALUE="1"/>
+          <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_WSTRB" VALUE="0"/>
+          <PARAMETER NAME="ID_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
+          <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="256"/>
+          <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="16"/>
+          <PARAMETER NAME="NUM_READ_THREADS" VALUE="1"/>
+          <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="16"/>
+          <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="1"/>
+          <PARAMETER NAME="PHASE" VALUE="0.0"/>
+          <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+          <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+          <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+          <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+          <PORTMAPS>
+            <PORTMAP LOGICAL="ARADDR" PHYSICAL="m_axi_araddr"/>
+            <PORTMAP LOGICAL="ARBURST" PHYSICAL="m_axi_arburst"/>
+            <PORTMAP LOGICAL="ARCACHE" PHYSICAL="m_axi_arcache"/>
+            <PORTMAP LOGICAL="ARLEN" PHYSICAL="m_axi_arlen"/>
+            <PORTMAP LOGICAL="ARLOCK" PHYSICAL="m_axi_arlock"/>
+            <PORTMAP LOGICAL="ARPROT" PHYSICAL="m_axi_arprot"/>
+            <PORTMAP LOGICAL="ARQOS" PHYSICAL="m_axi_arqos"/>
+            <PORTMAP LOGICAL="ARREADY" PHYSICAL="m_axi_arready"/>
+            <PORTMAP LOGICAL="ARSIZE" PHYSICAL="m_axi_arsize"/>
+            <PORTMAP LOGICAL="ARVALID" PHYSICAL="m_axi_arvalid"/>
+            <PORTMAP LOGICAL="RDATA" PHYSICAL="m_axi_rdata"/>
+            <PORTMAP LOGICAL="RLAST" PHYSICAL="m_axi_rlast"/>
+            <PORTMAP LOGICAL="RREADY" PHYSICAL="m_axi_rready"/>
+            <PORTMAP LOGICAL="RRESP" PHYSICAL="m_axi_rresp"/>
+            <PORTMAP LOGICAL="RVALID" PHYSICAL="m_axi_rvalid"/>
+          </PORTMAPS>
+        </BUSINTERFACE>
+        <BUSINTERFACE BUSNAME="tf_width_M_AXI" DATAWIDTH="128" NAME="S_AXI" TYPE="SLAVE" VLNV="xilinx.com:interface:aximm:1.0">
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+          <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="CLK_DOMAIN" VALUE="zcu102_system_clock_gen_0_clk_out1"/>
+          <PARAMETER NAME="DATA_WIDTH" VALUE="128"/>
+          <PARAMETER NAME="FREQ_HZ" VALUE="299970015"/>
+          <PARAMETER NAME="HAS_BRESP" VALUE="0"/>
+          <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+          <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+          <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+          <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+          <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+          <PARAMETER NAME="HAS_REGION" VALUE="1"/>
+          <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_WSTRB" VALUE="0"/>
+          <PARAMETER NAME="ID_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
+          <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="256"/>
+          <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="16"/>
+          <PARAMETER NAME="NUM_READ_THREADS" VALUE="1"/>
+          <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="16"/>
+          <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="1"/>
+          <PARAMETER NAME="PHASE" VALUE="0.0"/>
+          <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+          <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+          <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+          <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+          <PORTMAPS>
+            <PORTMAP LOGICAL="ARADDR" PHYSICAL="s_axi_araddr"/>
+            <PORTMAP LOGICAL="ARBURST" PHYSICAL="s_axi_arburst"/>
+            <PORTMAP LOGICAL="ARCACHE" PHYSICAL="s_axi_arcache"/>
+            <PORTMAP LOGICAL="ARLEN" PHYSICAL="s_axi_arlen"/>
+            <PORTMAP LOGICAL="ARLOCK" PHYSICAL="s_axi_arlock"/>
+            <PORTMAP LOGICAL="ARPROT" PHYSICAL="s_axi_arprot"/>
+            <PORTMAP LOGICAL="ARQOS" PHYSICAL="s_axi_arqos"/>
+            <PORTMAP LOGICAL="ARREADY" PHYSICAL="s_axi_arready"/>
+            <PORTMAP LOGICAL="ARREGION" PHYSICAL="s_axi_arregion"/>
+            <PORTMAP LOGICAL="ARSIZE" PHYSICAL="s_axi_arsize"/>
+            <PORTMAP LOGICAL="ARVALID" PHYSICAL="s_axi_arvalid"/>
+            <PORTMAP LOGICAL="RDATA" PHYSICAL="s_axi_rdata"/>
+            <PORTMAP LOGICAL="RLAST" PHYSICAL="s_axi_rlast"/>
+            <PORTMAP LOGICAL="RREADY" PHYSICAL="s_axi_rready"/>
+            <PORTMAP LOGICAL="RRESP" PHYSICAL="s_axi_rresp"/>
+            <PORTMAP LOGICAL="RVALID" PHYSICAL="s_axi_rvalid"/>
+          </PORTMAPS>
+        </BUSINTERFACE>
+      </BUSINTERFACES>
+    </MODULE>
+    <MODULE COREREVISION="36" FULLNAME="/tf_width" HWVERSION="2.1" INSTANCE="tf_width" IPTYPE="BUS" IS_ENABLE="1" MODCLASS="BUS" MODTYPE="axi_dwidth_converter" VLNV="xilinx.com:ip:axi_dwidth_converter:2.1">
+      <DOCUMENTS>
+        <DOCUMENT SOURCE="http://www.xilinx.com/cgi-bin/docs/ipdoc?c=axi_interconnect;v=v2_1;d=pg059-axi-interconnect.pdf"/>
+      </DOCUMENTS>
+      <PARAMETERS>
+        <PARAMETER NAME="C_AXI_ADDR_WIDTH" VALUE="32"/>
+        <PARAMETER NAME="C_AXI_IS_ACLK_ASYNC" VALUE="0"/>
+        <PARAMETER NAME="C_AXI_PROTOCOL" VALUE="0"/>
+        <PARAMETER NAME="C_AXI_SUPPORTS_READ" VALUE="1"/>
+        <PARAMETER NAME="C_AXI_SUPPORTS_WRITE" VALUE="0"/>
+        <PARAMETER NAME="C_FAMILY" VALUE="zynquplus"/>
+        <PARAMETER NAME="C_FIFO_MODE" VALUE="0"/>
+        <PARAMETER NAME="C_MAX_SPLIT_BEATS" VALUE="16"/>
+        <PARAMETER NAME="C_M_AXI_ACLK_RATIO" VALUE="2"/>
+        <PARAMETER NAME="C_M_AXI_DATA_WIDTH" VALUE="128"/>
+        <PARAMETER NAME="C_PACKING_LEVEL" VALUE="1"/>
+        <PARAMETER NAME="C_SUPPORTS_ID" VALUE="1"/>
+        <PARAMETER NAME="C_SYNCHRONIZER_STAGE" VALUE="3"/>
+        <PARAMETER NAME="C_S_AXI_ACLK_RATIO" VALUE="1"/>
+        <PARAMETER NAME="C_S_AXI_DATA_WIDTH" VALUE="64"/>
+        <PARAMETER NAME="C_S_AXI_ID_WIDTH" VALUE="6"/>
+        <PARAMETER NAME="ACLK_ASYNC" VALUE="0"/>
+        <PARAMETER NAME="ACLK_RATIO" VALUE="1:2"/>
+        <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+        <PARAMETER NAME="Component_Name" VALUE="zcu102_system_tf_width_0"/>
+        <PARAMETER NAME="FIFO_MODE" VALUE="0"/>
+        <PARAMETER NAME="MAX_SPLIT_BEATS" VALUE="256"/>
+        <PARAMETER NAME="MI_DATA_WIDTH" VALUE="128"/>
+        <PARAMETER NAME="PACKING_LEVEL" VALUE="1"/>
+        <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+        <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+        <PARAMETER NAME="SI_DATA_WIDTH" VALUE="64"/>
+        <PARAMETER NAME="SI_ID_WIDTH" VALUE="6"/>
+        <PARAMETER NAME="SYNCHRONIZATION_STAGES" VALUE="3"/>
+        <PARAMETER NAME="EDK_IPTYPE" VALUE="BUS"/>
+      </PARAMETERS>
+      <PORTS>
+        <PORT DIR="O" LEFT="31" NAME="m_axi_araddr" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_araddr">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_araddr"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="1" NAME="m_axi_arburst" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arburst">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arburst"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_arcache" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arcache">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arcache"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="7" NAME="m_axi_arlen" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arlen">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arlen"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="0" NAME="m_axi_arlock" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arlock">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arlock"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="2" NAME="m_axi_arprot" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arprot">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arprot"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_arqos" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arqos">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arqos"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_arready" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="3" NAME="m_axi_arregion" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arregion">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arregion"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="2" NAME="m_axi_arsize" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arsize">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arsize"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_arvalid" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_arvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_arvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="127" NAME="m_axi_rdata" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rdata">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_rdata"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_rlast" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rlast">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_rlast"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="m_axi_rready" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_rready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="1" NAME="m_axi_rresp" RIGHT="0" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rresp">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_rresp"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="m_axi_rvalid" SIGIS="undef" SIGNAME="tf_ps_cut_s_axi_rvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="tf_ps_cut" PORT="s_axi_rvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT CLKFREQUENCY="299970015" DIR="I" NAME="s_axi_aclk" SIGIS="clk" SIGNAME="clock_gen_clk_out1">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="clock_gen" PORT="clk_out1"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="31" NAME="s_axi_araddr" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_araddr">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_araddr"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="1" NAME="s_axi_arburst" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arburst">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arburst"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="s_axi_arcache" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arcache">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arcache"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="s_axi_aresetn" POLARITY="ACTIVE_LOW" SIGIS="rst" SIGNAME="reset_gen_peripheral_aresetn">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="reset_gen" PORT="peripheral_aresetn"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="5" NAME="s_axi_arid" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="7" NAME="s_axi_arlen" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arlen">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arlen"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="0" NAME="s_axi_arlock" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arlock">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arlock"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="2" NAME="s_axi_arprot" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arprot">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arprot"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="s_axi_arqos" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arqos">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arqos"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="s_axi_arready" SIGIS="undef" SIGNAME="core_m_axi_tf_arready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="3" NAME="s_axi_arregion" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arregion">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arregion"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" LEFT="2" NAME="s_axi_arsize" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_arsize">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arsize"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="s_axi_arvalid" SIGIS="undef" SIGNAME="core_m_axi_tf_arvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_arvalid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="63" NAME="s_axi_rdata" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_rdata">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_rdata"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="5" NAME="s_axi_rid" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_rid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_rid"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="s_axi_rlast" SIGIS="undef" SIGNAME="core_m_axi_tf_rlast">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_rlast"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="I" NAME="s_axi_rready" SIGIS="undef" SIGNAME="core_m_axi_tf_rready">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_rready"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" LEFT="1" NAME="s_axi_rresp" RIGHT="0" SIGIS="undef" SIGNAME="core_m_axi_tf_rresp">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_rresp"/>
+          </CONNECTIONS>
+        </PORT>
+        <PORT DIR="O" NAME="s_axi_rvalid" SIGIS="undef" SIGNAME="core_m_axi_tf_rvalid">
+          <CONNECTIONS>
+            <CONNECTION INSTANCE="core" PORT="m_axi_tf_rvalid"/>
+          </CONNECTIONS>
+        </PORT>
+      </PORTS>
+      <BUSINTERFACES>
+        <BUSINTERFACE BUSNAME="core_m_axi_tf" DATAWIDTH="64" NAME="S_AXI" TYPE="SLAVE" VLNV="xilinx.com:interface:aximm:1.0">
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+          <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="CLK_DOMAIN" VALUE="zcu102_system_clock_gen_0_clk_out1"/>
+          <PARAMETER NAME="DATA_WIDTH" VALUE="64"/>
+          <PARAMETER NAME="FREQ_HZ" VALUE="299970015"/>
+          <PARAMETER NAME="HAS_BRESP" VALUE="0"/>
+          <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+          <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+          <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+          <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+          <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+          <PARAMETER NAME="HAS_REGION" VALUE="1"/>
+          <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_WSTRB" VALUE="0"/>
+          <PARAMETER NAME="ID_WIDTH" VALUE="6"/>
+          <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
+          <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="256"/>
+          <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="8"/>
+          <PARAMETER NAME="NUM_READ_THREADS" VALUE="1"/>
+          <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="2"/>
+          <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="1"/>
+          <PARAMETER NAME="PHASE" VALUE="0.0"/>
+          <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+          <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+          <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+          <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+          <PORTMAPS>
+            <PORTMAP LOGICAL="ARADDR" PHYSICAL="s_axi_araddr"/>
+            <PORTMAP LOGICAL="ARBURST" PHYSICAL="s_axi_arburst"/>
+            <PORTMAP LOGICAL="ARCACHE" PHYSICAL="s_axi_arcache"/>
+            <PORTMAP LOGICAL="ARID" PHYSICAL="s_axi_arid"/>
+            <PORTMAP LOGICAL="ARLEN" PHYSICAL="s_axi_arlen"/>
+            <PORTMAP LOGICAL="ARLOCK" PHYSICAL="s_axi_arlock"/>
+            <PORTMAP LOGICAL="ARPROT" PHYSICAL="s_axi_arprot"/>
+            <PORTMAP LOGICAL="ARQOS" PHYSICAL="s_axi_arqos"/>
+            <PORTMAP LOGICAL="ARREADY" PHYSICAL="s_axi_arready"/>
+            <PORTMAP LOGICAL="ARREGION" PHYSICAL="s_axi_arregion"/>
+            <PORTMAP LOGICAL="ARSIZE" PHYSICAL="s_axi_arsize"/>
+            <PORTMAP LOGICAL="ARVALID" PHYSICAL="s_axi_arvalid"/>
+            <PORTMAP LOGICAL="RDATA" PHYSICAL="s_axi_rdata"/>
+            <PORTMAP LOGICAL="RID" PHYSICAL="s_axi_rid"/>
+            <PORTMAP LOGICAL="RLAST" PHYSICAL="s_axi_rlast"/>
+            <PORTMAP LOGICAL="RREADY" PHYSICAL="s_axi_rready"/>
+            <PORTMAP LOGICAL="RRESP" PHYSICAL="s_axi_rresp"/>
+            <PORTMAP LOGICAL="RVALID" PHYSICAL="s_axi_rvalid"/>
+          </PORTMAPS>
+        </BUSINTERFACE>
+        <BUSINTERFACE BUSNAME="tf_width_M_AXI" DATAWIDTH="128" NAME="M_AXI" TYPE="MASTER" VLNV="xilinx.com:interface:aximm:1.0">
+          <PARAMETER NAME="ADDR_WIDTH" VALUE="32"/>
+          <PARAMETER NAME="ARUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="AWUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="BUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="CLK_DOMAIN" VALUE="zcu102_system_clock_gen_0_clk_out1"/>
+          <PARAMETER NAME="DATA_WIDTH" VALUE="128"/>
+          <PARAMETER NAME="FREQ_HZ" VALUE="299970015"/>
+          <PARAMETER NAME="HAS_BRESP" VALUE="0"/>
+          <PARAMETER NAME="HAS_BURST" VALUE="1"/>
+          <PARAMETER NAME="HAS_CACHE" VALUE="1"/>
+          <PARAMETER NAME="HAS_LOCK" VALUE="1"/>
+          <PARAMETER NAME="HAS_PROT" VALUE="1"/>
+          <PARAMETER NAME="HAS_QOS" VALUE="1"/>
+          <PARAMETER NAME="HAS_REGION" VALUE="1"/>
+          <PARAMETER NAME="HAS_RRESP" VALUE="1"/>
+          <PARAMETER NAME="HAS_WSTRB" VALUE="0"/>
+          <PARAMETER NAME="ID_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="INSERT_VIP" VALUE="0"/>
+          <PARAMETER NAME="MAX_BURST_LENGTH" VALUE="256"/>
+          <PARAMETER NAME="NUM_READ_OUTSTANDING" VALUE="8"/>
+          <PARAMETER NAME="NUM_READ_THREADS" VALUE="1"/>
+          <PARAMETER NAME="NUM_WRITE_OUTSTANDING" VALUE="2"/>
+          <PARAMETER NAME="NUM_WRITE_THREADS" VALUE="1"/>
+          <PARAMETER NAME="PHASE" VALUE="0.0"/>
+          <PARAMETER NAME="PROTOCOL" VALUE="AXI4"/>
+          <PARAMETER NAME="READ_WRITE_MODE" VALUE="READ_ONLY"/>
+          <PARAMETER NAME="RUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="RUSER_WIDTH" VALUE="0"/>
+          <PARAMETER NAME="SUPPORTS_NARROW_BURST" VALUE="1"/>
+          <PARAMETER NAME="WUSER_BITS_PER_BYTE" VALUE="0"/>
+          <PARAMETER NAME="WUSER_WIDTH" VALUE="0"/>
+          <PORTMAPS>
+            <PORTMAP LOGICAL="ARADDR" PHYSICAL="m_axi_araddr"/>
+            <PORTMAP LOGICAL="ARBURST" PHYSICAL="m_axi_arburst"/>
+            <PORTMAP LOGICAL="ARCACHE" PHYSICAL="m_axi_arcache"/>
+            <PORTMAP LOGICAL="ARLEN" PHYSICAL="m_axi_arlen"/>
+            <PORTMAP LOGICAL="ARLOCK" PHYSICAL="m_axi_arlock"/>
+            <PORTMAP LOGICAL="ARPROT" PHYSICAL="m_axi_arprot"/>
+            <PORTMAP LOGICAL="ARQOS" PHYSICAL="m_axi_arqos"/>
+            <PORTMAP LOGICAL="ARREADY" PHYSICAL="m_axi_arready"/>
+            <PORTMAP LOGICAL="ARREGION" PHYSICAL="m_axi_arregion"/>
+            <PORTMAP LOGICAL="ARSIZE" PHYSICAL="m_axi_arsize"/>
+            <PORTMAP LOGICAL="ARVALID" PHYSICAL="m_axi_arvalid"/>
+            <PORTMAP LOGICAL="RDATA" PHYSICAL="m_axi_rdata"/>
+            <PORTMAP LOGICAL="RLAST" PHYSICAL="m_axi_rlast"/>
+            <PORTMAP LOGICAL="RREADY" PHYSICAL="m_axi_rready"/>
+            <PORTMAP LOGICAL="RRESP" PHYSICAL="m_axi_rresp"/>
+            <PORTMAP LOGICAL="RVALID" PHYSICAL="m_axi_rvalid"/>
+          </PORTMAPS>
+        </BUSINTERFACE>
+      </BUSINTERFACES>
     </MODULE>
     <MODULE COREREVISION="10" FULLNAME="/zero" HWVERSION="1.1" INSTANCE="zero" IPTYPE="PERIPHERAL" IS_ENABLE="1" MODCLASS="PERIPHERAL" MODTYPE="xlconstant" VLNV="xilinx.com:ip:xlconstant:1.1">
       <DOCUMENTS/>

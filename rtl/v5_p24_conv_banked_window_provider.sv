@@ -269,6 +269,7 @@ module v5_p24_conv_banked_window_provider #(
     input  logic cfg_depthwise,
     input  tri0  cfg_dual_position,
     input  logic cfg_winograd_f23,
+    input  tri0 [2:0] wino_abl_ctrl,
     input  logic [CHANNEL_W-1:0] cfg_output_channel_base,
     input  logic [PE_COUNT-1:0] cfg_pe_mask,
     // Assert only when reconfiguring another output-channel tile of the same
@@ -751,60 +752,39 @@ module v5_p24_conv_banked_window_provider #(
     // Mode is a descriptor invariant. Decode at the same edge that captures
     // group_count_q and winograd_f23_q, before it enters the hot transform path.
     (* max_fanout = 64 *) logic winograd_2d_q;
+    // V10: the one-tile Winograd window is retired. Its branches in the shared dense datapath are tied off.
+    localparam logic f23_dp = 1'b0, w2d_dp = 1'b0;
+    logic pf_mode, pf_started, pf_start, pf_single;
+    logic pf_req_ready, pf_rsp_valid, pf_rsp_last, pf_rsp_split, pf_busy, pf_fault;
+    logic [POS_W-1:0] pf_rsp_position;
+    logic [GROUP_ADDR_W-1:0] pf_rsp_group;
+    logic [3:0] pf_rsp_component;
+    logic [LANES*6-1:0] pf_left, pf_right;
+    logic [15:0] pf_rd_en;
+    logic [16*BANK_ADDR_W-1:0] pf_rd_addr;
+    logic [3:0] pf_sel_v;
+    logic [15:0] pf_sel;
+    // Shared record selectors: one set of four 16:1 record selectors for all dense readers (Winograd feeder, direct 3x3/1x1, stem raw read).
+    logic [3:0] rec_sel_v_q;
+    (* max_fanout = 72 *) logic [15:0] rec_sel_q;
+    logic [71:0] rec_q [0:3];
+    logic [2:0] pf_reads;
     logic dual_position_q;
     logic request_accept_base;
     logic request_accept_dw25_base;
-    logic prefill_fire,prefill_done_q;
-    logic [3:0] prefill_group_q;
-    wire slot_prefill = winograd_2d_q && slot_position_q[POS_W-1];
+    wire slot_prefill = 1'b0;
     wire [2:0] slot_channel_block = slot_group_q & ((1<<pow2_group_shift_q)-1);
     wire [1:0] slot_vertical_component;
-    (* ram_style="distributed" *) logic [LANES*5-1:0] column_b [0:7],column_a [0:7];
     logic [LANES*5-1:0] assembled_vertical;
-    logic [191:0] c16_pair23_q;
-    logic [LANES*6-1:0] assembled_main,assembled_residual,rsp_residual_q;
-    logic assembled_more,rsp_saved_last_q;
+    logic [LANES*6-1:0] assembled_main;
     // 2026-09-16: separate the two-axis transform from range detection and
     // residual arithmetic. One elastic token preserves II=1 and protects
     // the column operands during backpressure; legacy modes bypass it.
     // Register the vertical transform before the horizontal transform.
     // The token includes prefill/column ownership and follows the same
     // elastic credit rule as factor_data; no column is overwritten on stall.
-    logic vertical_valid_q,vertical_ready;
-    (* shreg_extract="no" *) logic [LANES*5-1:0] vertical_data_q;
-    logic [LANES-1:0] vertical_lane_valid_q;
-    logic [POS_W-1:0] vertical_position_q;
-    logic [GROUP_ADDR_W-1:0] vertical_group_q;
-    logic [3:0] vertical_component_q;
-    logic [2:0] vertical_channel_block_q;
-    logic vertical_last_q,vertical_prefill_q;
-    // R11. Cache the second tile of each complete pair at output base 0.
-    // The first tile is stored near the consumers. Each replay consumes one
-    // entry per group, independent of residual splits at the response port.
-    wire cfg_pair_cache = ENABLE_WINOGRAD_F23 && cfg_winograd_f23 &&
-        (cfg_position_count[2:0]==0) && ((cfg_group_count==8 && cfg_position_count<=4096) ||
-        (cfg_group_count==16 && cfg_position_count<=2048) ||
-        (cfg_group_count==32 && cfg_position_count<=1024));
-    logic replay_pairs,save_pairs;
-    logic [11:0] tile_rd,tile_wr;
-    logic tile_pending;
-    logic [POS_W-1:0] tile_pos;
-    logic [GROUP_ADDR_W-1:0] tile_group;
-    logic tile_last;
-    localparam integer TILE_BITS=LANES*7+4;
-    logic [TILE_BITS-1:0] right_read;
-    logic factor_valid_q,factor_ready,slot_response_ready;
-    (* shreg_extract="no" *) logic [LANES*6-1:0] factor_data_q;
-    logic [POS_W-1:0] factor_position_q;
-    logic [GROUP_ADDR_W-1:0] factor_group_q;
-    logic [3:0] factor_component_q;
-    logic factor_last_q;
-    // 2026-09-17: horizontal and 2D transforms share this elastic cut.
-    // Keep the exact padding mask with the token, including horizontal edges.
-    logic [LANES-1:0] factor_lane_valid_q;
-    logic [LANES*6-1:0] factor_main, factor_residual;
-    logic [LANES-1:0] factor_more;
-    wire response_token_valid = winograd_f23_q ? factor_valid_q : (slot_pending_q && !slot_prefill);
+    logic slot_response_ready;
+    wire response_token_valid = slot_pending_q;
 
     // Two non-fall-through response slots terminate the external READY cone.
     // Upstream capacity depends only on registered occupancy. Last/depthwise
@@ -1042,9 +1022,7 @@ module v5_p24_conv_banked_window_provider #(
     logic [1:0] phase_raw_rd_pipe3_bank_hi_q;
     logic [13:0] phase_raw_rd_pipe3_tag_q;
     (* keep = "true", shreg_extract = "no" *)
-    logic [71:0] phase_raw_rd_quad_q [0:3];
-    wire [71:0] phase_raw_rd_pipe3_data_c =
-        phase_raw_rd_quad_q[phase_raw_rd_pipe3_bank_hi_q];
+    wire [71:0] phase_raw_rd_pipe3_data_c = rec_q[0];
     // The response head is a registered 86-bit {tag,data} fall-through slot.
     // The array below is only the elastic backing store, so the raw FIFO
     // pointer never appears in the external response/certificate cone.
@@ -1197,14 +1175,10 @@ module v5_p24_conv_banked_window_provider #(
 
     logic [LANES*3-1:0] assembled_spike;
     logic [LANES*3-1:0] assembled_odd_spike;
-    logic [LANES*6-1:0] assembled_winograd_spike;
     // The legacy bypass must not enter the 2D clipping cone. Putting its mux
     // before clipping reconnects the transform and last-token logic across
     // the intended factor register in static timing. Select after clipping.
-    assign assembled_main = winograd_f23_q ? factor_main :
-        (dual_position_q ? {96'd0, assembled_odd_spike} : assembled_winograd_spike);
-    assign assembled_residual = winograd_2d_q ? factor_residual : '0;
-    assign assembled_more = winograd_2d_q && (|factor_more);
+    assign assembled_main = dual_position_q ? {96'd0, assembled_odd_spike} : '0;
     logic [3:0] slot_winograd_component;
     logic [3:0] slot_winograd_component_q;
     logic [1:0] slot_vertical_component_q;
@@ -1212,21 +1186,21 @@ module v5_p24_conv_banked_window_provider #(
     logic slot_vertical_sub_lo_q;
     (* shreg_extract = "no", max_fanout = 16 *)
     logic slot_vertical_sub_hi_q;
-    wire bank_prefill_c = winograd_2d_q && bank_position_q[POS_W-1];
+    wire bank_prefill_c = w2d_dp && bank_position_q[POS_W-1];
     wire [3:0] bank_winograd_component_c =
         ((ENABLE_F23_EXACT_EXTENSION != 0) && mode_c16_q) ?
-        (winograd_2d_q ? 4'(bank_group_q<<1) : {2'b0,bank_group_q[0],1'b0}) :
-        (winograd_2d_q ? 4'(bank_group_q >> pow2_group_shift_q) :
+        (w2d_dp ? 4'(bank_group_q<<1) : {2'b0,bank_group_q[0],1'b0}) :
+        (w2d_dp ? 4'(bank_group_q >> pow2_group_shift_q) :
          {2'b0,2'(bank_group_q >> pow2_group_shift_q)});
     wire [1:0] bank_vertical_component_c = bank_prefill_c ? 2'd0 :
         (mode_c16_q ? (2'(bank_group_q>>1)+(bank_group_q[0] ? 2'd1 : 2'd0)) :
         (bank_winograd_component_c[1:0]==3 ?
          bank_winograd_component_c[3:2]+2'd1 : bank_winograd_component_c[3:2]));
-    wire bank_vertical_sub_lo_c = !(winograd_2d_q ?
+    wire bank_vertical_sub_lo_c = !(w2d_dp ?
         (bank_vertical_component_c == 2'd1) :
         (((ENABLE_F23_EXACT_EXTENSION != 0) && mode_c16_q) ?
          1'b0 : (bank_winograd_component_c == 4'd1)));
-    wire bank_vertical_sub_hi_c = !(winograd_2d_q ?
+    wire bank_vertical_sub_hi_c = !(w2d_dp ?
         (bank_vertical_component_c == 2'd1) :
         (((ENABLE_F23_EXACT_EXTENSION != 0) && mode_c16_q) ?
          (!bank_winograd_component_c[1]) : (bank_winograd_component_c == 4'd1)));
@@ -1902,7 +1876,7 @@ module v5_p24_conv_banked_window_provider #(
         if ((DW_TAPS_PER_PE >= 16) && depthwise_q)
             latched_cfg_basic_mask_ok = latched_cfg_basic_mask_ok &&
                                         (kernel_side_q == 7);
-        latched_cfg_basic_wino_ok = !winograd_f23_q || (
+        latched_cfg_basic_wino_ok = !winograd_f23_q || (pf_mode &&
                 !depthwise_q && (kernel_side_q == 3) && (stride_q == 1) &&
                 ((input_channels_q >= 32) ||
                  ((ENABLE_F23_EXACT_EXTENSION != 0) &&
@@ -1913,7 +1887,7 @@ module v5_p24_conv_banked_window_provider #(
         latched_cfg_basic_ok = latched_cfg_basic_profile_ok &&
                  latched_cfg_basic_bounds_ok &&
                  latched_cfg_basic_mask_ok &&
-                 latched_cfg_basic_wino_ok &&
+                 latched_cfg_basic_wino_ok && !mode_rgb_q &&
                  (!dual_position_q || (!depthwise_q && !winograd_f23_q &&
                   !mode_rgb_q && !output_w_q[0] && !position_count_q[0])) &&
                  (latched_row_blocks != 0);
@@ -1954,7 +1928,7 @@ module v5_p24_conv_banked_window_provider #(
                                     !plan_valid_q &&
                                     !read_pending_q &&
                                     !bank_pending_q && !slot_pending_q &&
-                                    !rsp_valid_q && !factor_valid_q && !vertical_valid_q && !dw25_busy;
+                                    !rsp_valid_q && !dw25_busy && !pf_busy;
     assign write_pipeline_empty = !write_cmd_valid_q &&
                                   !write_calc_valid_q &&
                                   !write_commit_valid_q;
@@ -2050,11 +2024,8 @@ module v5_p24_conv_banked_window_provider #(
                        !phase_raw_rsp_head_valid_q &&
                        (phase_raw_fifo_count_q == 0) &&
                        !mask_service_busy && !fault_q;
-    assign response_stage_ready = (!rsp_valid_q || response_ingress_ready) &&
-                                  !(rsp_valid_q && rsp_winograd_component_q[4]);
-    assign factor_ready = !factor_valid_q || response_stage_ready;
-    assign vertical_ready = !vertical_valid_q || factor_ready;
-    assign slot_response_ready = winograd_f23_q ? vertical_ready : response_stage_ready;
+    assign response_stage_ready = !rsp_valid_q || response_ingress_ready;
+    assign slot_response_ready = response_stage_ready;
     assign slot_stage_ready = !slot_pending_q || slot_response_ready;
     assign bank_stage_ready = !bank_pending_q || slot_stage_ready;
     assign read_stage_ready = !read_pending_q || bank_stage_ready;
@@ -2109,18 +2080,18 @@ module v5_p24_conv_banked_window_provider #(
     assign request_accept_dw25_base = rst_n && !clear_ready_c && request_accept_common_no_clear_c;
     wire request_accept_no_clear_c =
                        request_accept_common_no_clear_c &&
-                       (replay_pairs ? (!tile_pending || factor_ready) : (dw25_mode || context_stage_ready));
+                       (pf_mode || dw25_mode || context_stage_ready);
     assign request_accept_base = rst_n && !clear_ready_c && request_accept_no_clear_c;
 `ifdef V5_SIM_ASSERTS
     // A configured DW25 generation starts only after all legacy tokens have
     // drained. Depthwise configs cannot enable F23 prefill. Check that the
     // removed dependency is identically true in every active DW25 cycle.
     always_ff @(posedge clk) if(rst_n&&!clear&&configured_q&&!fault_q&&dw25_mode)
-        if(context_valid_q || !context_stage_ready || winograd_2d_q)
+        if(context_valid_q || !context_stage_ready || winograd_2d_q || pf_mode)
             $fatal(1,"DW25_LEGACY_READY_INVARIANT");
 `endif
-    assign req_ready = request_accept_base && (dw25_mode ? dw25_req_ready : (!winograd_2d_q || prefill_done_q || replay_pairs));
-    assign prefill_fire = request_accept_base && req_valid && winograd_2d_q && !prefill_done_q && !replay_pairs;
+    assign req_ready = request_accept_base && (pf_mode ? (pf_started && pf_req_ready) : dw25_mode ? dw25_req_ready : 1'b1);
+    assign pf_start = pf_mode && !pf_started && req_valid && request_accept_base;
     assign req_fire = req_valid && req_ready;
     // A raw command is issued at the physical bank boundary one cycle after
     // its handshake.  Hold a coincident normal plan for that beat so the
@@ -2203,7 +2174,7 @@ module v5_p24_conv_banked_window_provider #(
         (ENABLE_G2_G4_COVERSIONED_SUPPORT != 0) &&
         write_commit_valid_q && !write_commit_is_batch_q;
 
-    assign response_ingress_valid = dw25_mode ? dw25_rsp_valid : rsp_valid_q;
+    assign response_ingress_valid = pf_mode ? pf_rsp_valid : dw25_mode ? dw25_rsp_valid : rsp_valid_q;
     // Keep clear/reset out of the 11-stage pipeline ready chain; every stage
     // valid token resets synchronously on !rst_n || clear, and queue admission
     // itself remains gated by rst_n && !clear.
@@ -2216,23 +2187,36 @@ module v5_p24_conv_banked_window_provider #(
     assign response_queue_pop = rsp_valid && rsp_ready;
     // Field assignments retain each public port's width for every supported
     // PE/tap configuration, including the fixed-width native DW25 engine.
-    assign response_ingress_payload.last = dw25_mode ? dw25_rsp_last : rsp_last_q;
-    assign response_ingress_payload.depthwise = dw25_mode ? 1'b1 : rsp_depthwise_q;
-    assign response_ingress_payload.position = dw25_mode ? dw25_rsp_position : rsp_position_q;
-    assign response_ingress_payload.group_index = dw25_mode ? dw25_rsp_group : rsp_group_q;
-    assign response_ingress_payload.spike = dw25_mode ? '0 : rsp_spike_q;
+    assign response_ingress_payload.last = pf_mode ? pf_rsp_last : dw25_mode ? dw25_rsp_last : rsp_last_q;
+    assign response_ingress_payload.depthwise = dw25_mode ? 1'b1 : (!pf_mode && rsp_depthwise_q);
+    assign response_ingress_payload.position = pf_mode ? pf_rsp_position : dw25_mode ? dw25_rsp_position : rsp_position_q;
+    assign response_ingress_payload.group_index = pf_mode ? pf_rsp_group : dw25_mode ? dw25_rsp_group : rsp_group_q;
+    localparam bit SHARE_BUS = (DW_TAPS_PER_PE == 25) && (LANES == 32) && (PE_COUNT == 24);
+    assign response_ingress_payload.spike = (SHARE_BUS || dw25_mode) ? '0 : rsp_spike_q;
     assign response_ingress_payload.winograd_spike =
-        ((ENABLE_WINOGRAD_F23 != 0) || (ENABLE_DUAL_POSITION != 0)) ?
+        SHARE_BUS ? '0 : pf_mode ? pf_right : ((ENABLE_WINOGRAD_F23 != 0) || (ENABLE_DUAL_POSITION != 0)) ?
         rsp_winograd_spike_q : '0;
     assign response_ingress_payload.component =
-        (ENABLE_WINOGRAD_F23 != 0) ? rsp_winograd_component_q : '0;
-    assign response_ingress_payload.lane_valid = dw25_mode ? '0 : rsp_lane_valid_q;
-    assign response_ingress_payload.dw_spike =
-        (DW_TAPS_PER_PE == 25) ? dw25_rsp_data : rsp_dw_spike_q;
+        pf_mode ? {pf_rsp_split, pf_rsp_component} : '0;
+    assign response_ingress_payload.lane_valid = pf_mode ? '1 : dw25_mode ? '0 : rsp_lane_valid_q;
+    wire [PE_COUNT*DW_TAPS_PER_PE*3-1:0] dw_bus_c = (DW_TAPS_PER_PE == 25) ? dw25_rsp_data : rsp_dw_spike_q;
+    // Packed payload: [191:0] left tile, [383:192] right tile or odd position, [479:384] direct spikes; depthwise uses all bits.
+    generate if (SHARE_BUS) begin : g_shared_bus
+        assign response_ingress_payload.dw_spike = {dw_bus_c[PE_COUNT*DW_TAPS_PER_PE*3-1:480],
+            dw25_mode ? dw_bus_c[479:384] : rsp_spike_q,
+            dw25_mode ? dw_bus_c[383:192] : pf_mode ? pf_right : rsp_winograd_spike_q,
+            pf_mode ? pf_left : dw_bus_c[191:0]};
+    end else begin : g_separate_bus
+        assign response_ingress_payload.dw_spike =
+            {dw_bus_c[PE_COUNT*DW_TAPS_PER_PE*3-1:LANES*6], pf_mode ? pf_left : dw_bus_c[LANES*6-1:0]};
+    end endgenerate
     assign response_ingress_payload.pe_lane_valid =
         (DW_TAPS_PER_PE == 25) ? RESPONSE_MASK_W'(dw25_mask_fields) :
                                  RESPONSE_MASK_W'(rsp_dw_valid_q);
     wire [RESPONSE_MASK_W-1:0] mask_head;
+    wire [LANES*6-1:0] head_winograd_spike_c;
+    // 25 tap bits + 24 PE bits; the operator expands them. The 768-bit port stays for other builds.
+    assign activation_rsp_winograd_spike = SHARE_BUS ? (LANES*6)'(mask_head) : head_winograd_spike_c;
     generate if (DW_TAPS_PER_PE == 25) begin:g_dw25_mask
         for(genvar p=0;p<24;p++) begin:g_pe
             assign activation_rsp_pe_lane_valid[32*p+:32] =
@@ -2248,7 +2232,7 @@ module v5_p24_conv_banked_window_provider #(
         assign activation_rsp_pe_lane_valid=mask_head;
     end endgenerate
     assign {response_head_last, rsp_depthwise, rsp_position, rsp_group,
-        activation_rsp_spike, activation_rsp_winograd_spike,
+        activation_rsp_spike, head_winograd_spike_c,
         activation_rsp_winograd_component, activation_rsp_lane_valid,
         activation_rsp_dw_spike, mask_head} =
             response_queue_data[response_queue_read_q];
@@ -2290,9 +2274,9 @@ module v5_p24_conv_banked_window_provider #(
                   tap_decode_valid_q || record_decode_valid_q ||
                   record_plan_valid_q || geometry_valid_q || plan_valid_q ||
                   read_pending_q || bank_pending_q || slot_pending_q ||
-                  rsp_valid_q || factor_valid_q || vertical_valid_q || !write_pipeline_empty ||
+                  rsp_valid_q || pf_busy || !write_pipeline_empty ||
                   mask_service_busy;
-    assign fault = fault_q || dw25_fault ||
+    assign fault = fault_q || dw25_fault || pf_fault ||
         ((ENABLE_EXACT_EVENT_SUPPORT != 0) &&
          (ENABLE_G2_G4_COVERSIONED_SUPPORT == 0) &&
          exact_group_mask_fault);
@@ -2421,7 +2405,7 @@ module v5_p24_conv_banked_window_provider #(
                                 (ENABLE_DUAL_POSITION != 0)) ? 4 : 2);
                  slot_index = slot_index + 1) begin
                 tap = start_tap + (slot_index & 1);
-                if (winograd_f23_q && (ENABLE_F23_EXACT_EXTENSION != 0)) begin
+                if (f23_dp && (ENABLE_F23_EXACT_EXTENSION != 0)) begin
                     kh = row_group_q >> 1;
                     case (tap & 3)
                         0: kw = (slot_index < 2) ? 0 : 2;
@@ -2430,7 +2414,7 @@ module v5_p24_conv_banked_window_provider #(
                         default: kw = (slot_index < 2) ? 1 : 3;
                     endcase
                     tap_valid = (tap < 12) && row_in_image_q[kh];
-                    if(winograd_2d_q) begin
+                    if(w2d_dp) begin
                         vertical_component=integer'(row_group_q>>1);
                         read_column=row_group_q[0] ? (slot_index&1) : (2+(slot_index&1));
                         if(row_group_q[0]) vertical_component=(vertical_component+1)&3;
@@ -2494,10 +2478,10 @@ module v5_p24_conv_banked_window_provider #(
                 default: begin start_tile = 9; start_lane = 8; end
             endcase
             start_tap = tap;
-            kh = winograd_f23_q ? (tap >> 2) :
+            kh = f23_dp ? (tap >> 2) :
                 kernel_row_decode(tap, kernel_side_q);
             kw = kernel_col_decode(tap, kernel_side_q);
-            tap_valid = (winograd_f23_q ? (tap < 12) :
+            tap_valid = (f23_dp ? (tap < 12) :
                          (tap < kernel_taps_q)) && row_in_image_q[kh];
             // Record ordinals 0/1 are operand A, 2/3 operand B. Each
             // component shares a channel group and selects two spatial columns.
@@ -2507,7 +2491,7 @@ module v5_p24_conv_banked_window_provider #(
                                 (ENABLE_DUAL_POSITION != 0)) ? 4 : 2);
                  slot_index = slot_index + 1) begin
                 channel_tile = start_tile + (slot_index & 1);
-                if (winograd_f23_q) begin
+                if (f23_dp) begin
                     unique case (tap & 3)
                         0: kw = (slot_index < 2) ? 0 : 2;
                         1: kw = (slot_index < 2) ? 1 : 2;
@@ -2518,7 +2502,7 @@ module v5_p24_conv_banked_window_provider #(
                     kw = kernel_col_decode(tap, kernel_side_q) +
                          ((dual_position_q && (slot_index >= 2)) ? stride_q : 0);
                 end
-                if (winograd_2d_q) begin
+                if (w2d_dp) begin
                     vertical_component=(tap>>2);
                     case (tap & 3)
                         0:read_column=2;
@@ -2540,7 +2524,7 @@ module v5_p24_conv_banked_window_provider #(
                 request_tap_slot_kh[slot_index] = 3'(kh);
                 request_tap_slot_kw[slot_index] = 3'(kw);
                 if (tap_valid &&
-                    ((slot_index < 2) || winograd_f23_q || dual_position_q)) begin
+                    ((slot_index < 2) || f23_dp || dual_position_q)) begin
                     request_tap_slot_valid[slot_index] = 1'b1;
                 end
             end
@@ -2770,14 +2754,14 @@ module v5_p24_conv_banked_window_provider #(
                  lane_index = lane_index + 1) begin
                 flat = flat_start + (lane_index & 31);
                 slot_index = (lane_index & 31) >> 4;
-                if ((winograd_f23_q && (ENABLE_F23_EXACT_EXTENSION != 0)) ||
+                if ((f23_dp && (ENABLE_F23_EXACT_EXTENSION != 0)) ||
                     dual_position_q)
                     slot_index = slot_index + ((lane_index >= LANES) ? 2 : 0);
                 channel = lane_index & 15;
                 if (((lane_index < LANES) ||
-                     (winograd_f23_q && (ENABLE_F23_EXACT_EXTENSION != 0)) ||
+                     (f23_dp && (ENABLE_F23_EXACT_EXTENSION != 0)) ||
                      dual_position_q) &&
-                    (winograd_f23_q || (flat < reduction_count_q)) &&
+                    (f23_dp || (flat < reduction_count_q)) &&
                     record_plan_record_valid_q[slot_index]) begin
                     request_dense_valid[lane_index] = 1'b1;
                     request_dense_slot[lane_index] = 4'(slot_index);
@@ -2802,8 +2786,8 @@ module v5_p24_conv_banked_window_provider #(
                 remainder_sum = start_lane + (lane_index & 31);
                 slot_index = ((remainder_sum >= 24) ? 1 : 0) +
                     ((lane_index >= LANES) ? 2 : 0);
-                if (((lane_index < LANES) || winograd_f23_q || dual_position_q) &&
-                    (winograd_f23_q || (flat < reduction_count_q)) &&
+                if (((lane_index < LANES) || f23_dp || dual_position_q) &&
+                    (f23_dp || (flat < reduction_count_q)) &&
                     record_plan_record_valid_q[slot_index]) begin
                     request_dense_valid[lane_index] = 1'b1;
                     request_dense_slot[lane_index] = 4'(slot_index);
@@ -2886,7 +2870,7 @@ module v5_p24_conv_banked_window_provider #(
         integer pair_index;
         conflicts = '0;
         pair_index = 0;
-        if ((ENABLE_WINOGRAD_F23 != 0) && winograd_f23_q) begin
+        if ((ENABLE_WINOGRAD_F23 != 0) && f23_dp) begin
             for (first_record = 0; first_record < 4;
                  first_record = first_record + 1)
                 for (second_record = first_record + 1; second_record < 4;
@@ -2953,6 +2937,10 @@ module v5_p24_conv_banked_window_provider #(
                 (plan_fire && req_bank_en[bank_index]);
             bank_rd_addr[bank_index] = phase_raw_rd_issue_valid_q ?
                 phase_raw_rd_issue_addr_q : req_bank_addr[bank_index];
+            if(pf_mode && !phase_raw_rd_issue_valid_q) begin
+                bank_rd_en[bank_index]=pf_rd_en[bank_index];
+                bank_rd_addr[bank_index]=pf_rd_addr[bank_index*BANK_ADDR_W+:BANK_ADDR_W];
+            end
             if(dw25_mode) begin
                 bank_rd_en[bank_index]=dw25_rd_en[bank_index];
                 bank_rd_addr[bank_index]=dw25_rd_addr[bank_index*BANK_ADDR_W+:BANK_ADDR_W];
@@ -3654,15 +3642,15 @@ module v5_p24_conv_banked_window_provider #(
             f23_operand_vector[operand_index] = '0;
             first_lane_index = operand_index * LANES;
             last_lane_index = first_lane_index + LANES - 1;
-            if (((ENABLE_WINOGRAD_F23 != 0) && winograd_f23_q && !mode_c16_q) ||
+            if (((ENABLE_WINOGRAD_F23 != 0) && f23_dp && !mode_c16_q) ||
                 (((operand_index == 0) || dual_position_q) &&
-                 !winograd_f23_q && dense_c32)) begin
+                 !f23_dp && dense_c32)) begin
                 if (slot_dense_map_valid_q[first_lane_index])
                     f23_first_record[operand_index] =
-                        slot_read_data[slot_dense_map_slot_q[first_lane_index]];
+                        rec_q[operand_index*2];
                 if (slot_dense_map_valid_q[last_lane_index])
                     f23_second_record[operand_index] =
-                        slot_read_data[slot_dense_map_slot_q[last_lane_index]];
+                        rec_q[operand_index*2+1];
                 case (slot_dense_map_lane_q[first_lane_index])
                     5'd0: f23_operand_vector[operand_index] =
                         {f23_second_record[operand_index][23:0],
@@ -3680,28 +3668,25 @@ module v5_p24_conv_banked_window_provider #(
         // C16 groups contain two independently padded taps. Each tap owns
         // the low sixteen lanes of one native record, including a tail group
         // in K1/K3. Keep each half's existing lane-valid tokens unchanged.
-        if (!winograd_f23_q && !slot_depthwise_q && mode_c16_q) begin
+        if (!f23_dp && !slot_depthwise_q && mode_c16_q) begin
             for (operand_index = 0; operand_index < 2;
                  operand_index = operand_index + 1) begin
                 if (slot_dense_map_valid_q[operand_index*16])
-                    c16_tap_record[operand_index] = slot_read_data[
-                        slot_dense_map_slot_q[operand_index*16]][47:0];
+                    c16_tap_record[operand_index] = rec_q[operand_index][47:0];
                 if ((ENABLE_DUAL_POSITION != 0) && dual_position_q &&
                     slot_dense_map_valid_q[LANES + operand_index*16])
-                    c16_odd_tap_record[operand_index] = slot_read_data[
-                        slot_dense_map_slot_q[LANES + operand_index*16]][47:0];
+                    c16_odd_tap_record[operand_index] = rec_q[2+operand_index][47:0];
             end
         end
 
         for (lane_index = 0; lane_index < LANES;
              lane_index = lane_index + 1)
-            if (!winograd_f23_q && slot_dense_map_valid_q[lane_index]) begin
+            if (!f23_dp && slot_dense_map_valid_q[lane_index]) begin
                 // The admitted dense channel set is exactly RGB, C16 and
                 // C32/64/128/256. RGB can select only lanes 0..2, so its bank
                 // mux needs nine bits; no generic 24-lane fallback remains.
                 if (mode_rgb_q) begin
-                    rgb_tap_record = slot_read_data[
-                        slot_dense_map_slot_q[lane_index]][8:0];
+                    rgb_tap_record = '0;   // RGB is rejected at configuration (the stem has its own core)
                     case (slot_dense_map_lane_q[lane_index])
                         5'd0: assembled_spike[lane_index*3 +: 3] =
                             rgb_tap_record[2:0];
@@ -3721,7 +3706,7 @@ module v5_p24_conv_banked_window_provider #(
                 assembled_lane_valid[lane_index] = 1'b1;
             end
 
-        if ((ENABLE_DUAL_POSITION != 0) && !winograd_f23_q && dual_position_q) begin
+        if ((ENABLE_DUAL_POSITION != 0) && !f23_dp && dual_position_q) begin
             for (lane_index = 0; lane_index < LANES;
                  lane_index = lane_index + 1)
                 if (slot_dense_map_valid_q[LANES + lane_index]) begin
@@ -3735,12 +3720,11 @@ module v5_p24_conv_banked_window_provider #(
                 end
         end
 
-        if ((ENABLE_WINOGRAD_F23 != 0) && winograd_f23_q) begin
+        if ((ENABLE_WINOGRAD_F23 != 0) && f23_dp) begin
             if ((ENABLE_F23_EXACT_EXTENSION != 0) && mode_c16_q) begin
                 for (slot_index = 0; slot_index < 4; slot_index = slot_index + 1)
                     if (slot_dense_map_valid_q[slot_index*16])
-                        c16_win_record[slot_index] = slot_read_data[
-                            slot_dense_map_slot_q[slot_index*16]][47:0];
+                        c16_win_record[slot_index] = rec_q[slot_index][47:0];
                 for (operand_index = 0; operand_index < 2;
                      operand_index = operand_index + 1)
                     f23_operand_vector[operand_index] = {
@@ -3762,7 +3746,7 @@ module v5_p24_conv_banked_window_provider #(
                     slot_vertical_sub_lo_q : slot_vertical_sub_hi_q;
                 vertical_carry={operand_a,1'b1}+{operand_b^{5{vertical_subtract}},vertical_subtract};
                 assembled_vertical[lane_index*5+:5]=vertical_carry[5:1];
-                assembled_lane_valid[lane_index] = winograd_2d_q ||
+                assembled_lane_valid[lane_index] = w2d_dp ||
                     slot_dense_map_valid_q[lane_index] ||
                     slot_dense_map_valid_q[LANES + lane_index];
             end
@@ -3838,7 +3822,7 @@ module v5_p24_conv_banked_window_provider #(
             ) u_bank (
                 .clk(clk),
                 .rd_en(bank_rd_en[bank]),
-                .rd_output_ce(dw25_mode || bank_stage_ready),
+                .rd_output_ce(dw25_mode || pf_mode || bank_stage_ready),
                 .rd_addr(bank_rd_addr[bank]),
                 .rd_data_q(bank_rd_data[bank]),
                 .wr_en(bank_wr_en[bank]),
@@ -3860,173 +3844,64 @@ module v5_p24_conv_banked_window_provider #(
     // write on reset or clear is intentionally harmless: sequential_state
     // below invalidates phase_raw_wr_cmd_valid_q, rsp_valid_q and every
     // pipeline occupancy token on that same edge.
+    // V10. Two tiles per DSP need two new input columns pairs per four components, i.e. one column per
+    // cycle. The feeder reads every column once in raster order; no tile is cached for later replay.
+    wire cfg_pf = (ENABLE_WINOGRAD_F23 != 0) && cfg_winograd_f23 && (cfg_position_count[2:0]==0) &&
+        ((cfg_group_count==8)||(cfg_group_count==16)||(cfg_group_count==32)||(cfg_group_count==64)||(cfg_group_count==128));
     always_ff @(posedge clk) begin
-        if(!rst_n || clear || (cfg_valid && cfg_ready)) begin
-            prefill_done_q<=1'b0;prefill_group_q<=0;
-        end else if(prefill_fire) begin
-            if(prefill_group_q==((1<<pow2_group_shift_q)-1)) prefill_done_q<=1'b1;
-            else prefill_group_q<=prefill_group_q+1'b1;
-        end
+        if (!rst_n || clear) begin pf_mode <= 1'b0; pf_started <= 1'b0; end
+        else if (cfg_valid && cfg_ready) begin pf_mode <= cfg_pf; pf_started <= 1'b0; end
+        else if (pf_start) pf_started <= 1'b1;
+        if (cfg_valid && cfg_ready) pf_single <= wino_abl_ctrl[0];
     end
-
-    always_ff @(posedge clk) begin
-        if (!rst_n || clear) vertical_valid_q <= 1'b0;
-        else if (vertical_ready)
-            vertical_valid_q <= winograd_f23_q && slot_pending_q;
-        if (vertical_ready && winograd_f23_q && slot_pending_q) begin
-            vertical_data_q <= assembled_vertical;
-            vertical_lane_valid_q <= assembled_lane_valid;
-            vertical_position_q <= slot_position_q;
-            vertical_group_q <= slot_group_q;
-            vertical_component_q <= slot_winograd_component;
-            vertical_channel_block_q <= slot_channel_block;
-            vertical_last_q <= slot_last_q;
-            vertical_prefill_q <= slot_prefill;
+    localparam integer MAP_ODD = (DENSE_MAPS > LANES) ? LANES : 0;
+    always_ff @(posedge clk) begin : p_shared_record_select
+        if (phase_raw_rd_pipe1_valid_q) begin
+            rec_sel_q <= {4{phase_raw_rd_pipe1_bank_q}}; rec_sel_v_q <= 4'b0001;
+        end else if (pf_mode) begin
+            rec_sel_q <= pf_sel; rec_sel_v_q <= pf_sel_v;
+        end else if (bank_stage_ready && read_pending_q) begin
+            // C32: first and second record of the even, then of the odd operand. C16: the two taps of each operand.
+            rec_sel_q <= {mode_c16_q ? dense_map_slot_q[MAP_ODD+16] : dense_map_slot_q[MAP_ODD+LANES-1], dense_map_slot_q[MAP_ODD],
+                          mode_c16_q ? dense_map_slot_q[16] : dense_map_slot_q[LANES-1], dense_map_slot_q[0]};
+            rec_sel_v_q <= {(DENSE_MAPS > LANES) && (mode_c16_q ? dense_map_valid_q[MAP_ODD+16] : dense_map_valid_q[MAP_ODD+LANES-1]),
+                            (DENSE_MAPS > LANES) && dense_map_valid_q[MAP_ODD],
+                            mode_c16_q ? dense_map_valid_q[16] : dense_map_valid_q[LANES-1], dense_map_valid_q[0]};
         end
+        if (phase_raw_rd_pipe2_valid_q || pf_mode || (slot_stage_ready && bank_pending_q))
+            for (int s = 0; s < 4; s++) rec_q[s] <= bank_rd_data[rec_sel_q[s*4+:4]] & {72{rec_sel_v_q[s]}};
     end
-
-    // Read both column operands alongside the incoming vertical token.
-    // A simultaneous retire to this block writes one of A or B. Forward
-    // that value so back-to-back components see the post-retire contents.
-    // C16 retains its independent lane packing and column-zero taps.
-    logic [LANES*5-1:0] horizontal_a_q, horizontal_b_q;
-    wire forward_column = vertical_valid_q && winograd_2d_q && !mode_c16_q &&
-                          (slot_channel_block == vertical_channel_block_q);
-    wire retire_b = vertical_prefill_q || vertical_component_q[0];
-    always_ff @(posedge clk) begin
-        if (vertical_ready && winograd_f23_q && slot_pending_q && winograd_2d_q && !mode_c16_q) begin
-            horizontal_a_q <= (forward_column && !retire_b) ? vertical_data_q : column_a[slot_channel_block];
-            horizontal_b_q <= (forward_column &&  retire_b) ? vertical_data_q : column_b[slot_channel_block];
-        end
+    v10_raster_pair_feeder #(.BANK_ADDR_W(BANK_ADDR_W),.BANK_DEPTH(BANK_DEPTH),.POS_W(POS_W),
+        .COUNT_W(POSITION_COUNT_W),.GROUP_W(GROUP_ADDR_W)) u_pair_feeder (
+        .clk(clk),.rst_n(rst_n),.clear(clear),.start(pf_start),.single_tile(pf_single),
+        .input_h(input_h_q),.input_w(input_w_q),.output_h(output_h_q),.output_row_base(output_row_base_q),
+        .stored_row_base(stored_row_base_q),.stored_row_count(stored_row_count_q),
+        .position_count(position_count_q),.mode_c16(mode_c16_q),.block_shift(pow2_group_shift_q),
+        .records_per_pixel(5'(records_per_pixel_q)),.row_blocks(BANK_ADDR_W'(row_blocks_q)),.bank_base(bank_addr_base_q),
+        .req_valid(req_valid && request_accept_base && pf_mode && pf_started),.req_ready(pf_req_ready),
+        .req_position(req_position),.req_group(req_group),
+        .rsp_valid(pf_rsp_valid),.rsp_ready(response_ingress_ready && pf_mode),.rsp_position(pf_rsp_position),
+        .rsp_group(pf_rsp_group),.rsp_component(pf_rsp_component),.rsp_split(pf_rsp_split),.rsp_last(pf_rsp_last),
+        .rsp_left(pf_left),.rsp_right(pf_right),
+        .bank_rd_en(pf_rd_en),.bank_rd_addr(pf_rd_addr),.sel_valid(pf_sel_v),.sel_bank(pf_sel),
+        .rec_in({rec_q[3],rec_q[2],rec_q[1],rec_q[0]}),.bank_read_count(pf_reads),
+        .busy(pf_busy),.fault(pf_fault));
+`ifdef V10_TRACE
+    longint unsigned shared_sel_raw_reads = 0, shared_sel_dense_beats = 0;
+    always_ff @(posedge clk) begin if (rst_n && phase_raw_rd_req_fire) shared_sel_raw_reads <= shared_sel_raw_reads + 1; if (rst_n && !pf_mode && slot_stage_ready && bank_pending_q) shared_sel_dense_beats <= shared_sel_dense_beats + 1; end
+    always_ff @(posedge clk) if (rst_n && !clear && cfg_valid && cfg_ready && cfg_input_channels == 3) $fatal(1, "SHARED_SEL_RGB_ON_PROVIDER");
+    always_ff @(posedge clk) if (rst_n && !clear && ((phase_raw_rd_pipe1_valid_q && (pf_busy || bank_pending_q || read_pending_q)))) $fatal(1, "SHARED_SEL_RECORD_SELECT_CONFLICT");
+    final $display("SHARED_SEL_STATS raw_reads=%0d dense_beats=%0d", shared_sel_raw_reads, shared_sel_dense_beats);
+    longint unsigned pf_issue_total = 0, pf_read_total = 0, pf_wait_total = 0, pf_empty_total = 0;
+    always_ff @(posedge clk) if (rst_n && pf_mode) begin
+        if (req_fire) pf_issue_total <= pf_issue_total + 1;
+        pf_read_total <= pf_read_total + 64'(pf_reads);
+        if (req_valid && !req_ready && configured_q) pf_wait_total <= pf_wait_total + 1;
     end
-`ifdef V5_SIM_ASSERTS
-    always_ff @(posedge clk)
-        if (rst_n && !clear && vertical_valid_q && winograd_2d_q && !mode_c16_q &&
-            (horizontal_a_q !== column_a[vertical_channel_block_q] ||
-             horizontal_b_q !== column_b[vertical_channel_block_q]))
-            $fatal(1, "R16P_HORIZONTAL_PREFETCH_MISMATCH");
+    always_ff @(posedge clk) if (rst_n && !clear && pf_fault) $fatal(1, "V10_PAIR_FEED_FAULT");
+    always_ff @(posedge clk) if (rst_n && !clear && cfg_valid && cfg_ready && cfg_winograd_f23 && !cfg_pf) $fatal(1, "V10_F23_NOT_ON_FEEDER pos=%0d grp=%0d ch=%0d in=%0dx%0d out=%0dx%0d base=%0d", cfg_position_count, cfg_group_count, cfg_input_channels, cfg_input_h, cfg_input_w, cfg_output_h, cfg_output_w, cfg_output_channel_base);
+    final $display("V10_PAIR_FEED issues=%0d bank_reads=%0d request_wait=%0d", pf_issue_total, pf_read_total, pf_wait_total);
 `endif
-
-    always_comb begin : horizontal_from_registered_vertical
-        logic signed [5:0] operand_a,operand_b;
-        logic subtract;
-        logic [6:0] carry;
-        assembled_winograd_spike='0;
-        operand_a='0;operand_b='0;subtract=0;carry=0;
-        for(integer lane=0;lane<LANES;lane=lane+1) begin
-            assembled_winograd_spike[lane*6+:6]=6'($signed(vertical_data_q[lane*5+:5]));
-            if(winograd_2d_q) begin
-                operand_a=6'($signed(horizontal_b_q[lane*5+:5]));
-                operand_b=6'($signed(horizontal_a_q[lane*5+:5]));
-                subtract=1;
-                case(vertical_component_q[1:0])
-                    0:operand_b=6'($signed(vertical_data_q[lane*5+:5]));
-                    1:begin operand_a=6'($signed(vertical_data_q[lane*5+:5]));subtract=0;end
-                    2:begin operand_a=6'($signed(horizontal_a_q[lane*5+:5]));operand_b=6'($signed(horizontal_b_q[lane*5+:5]));end
-                    default:begin end
-                endcase
-                carry={operand_a,1'b1}+{operand_b^{6{subtract}},subtract};
-                assembled_winograd_spike[lane*6+:6]=carry[6:1];
-            end
-        end
-        if(winograd_2d_q && mode_c16_q) begin
-            if(vertical_group_q[0]) assembled_winograd_spike=c16_pair23_q;
-            else for(integer lane=0;lane<16;lane=lane+1) begin
-                assembled_winograd_spike[lane*6+:6]=6'($signed(column_b[0][lane*5+:5]))-6'($signed(vertical_data_q[lane*5+:5]));
-                assembled_winograd_spike[(lane+16)*6+:6]=6'($signed(column_a[0][lane*5+:5]))+6'($signed(vertical_data_q[lane*5+:5]));
-            end
-        end
-    end
-
-    // The full-range shift-add PE accepts every exact 2D factor directly.
-    always_comb begin : exact_factor_residual
-        factor_main=factor_data_q;factor_residual='0;factor_more='0;
-        for(integer l=0;l<LANES;l=l+1) begin
-            if(($signed(factor_data_q[l*6+:6])==6'sd11) ||
-               ($signed(factor_data_q[l*6+:6])==6'sd13)) begin
-                factor_main[l*6+:6]=6'sd8;
-                factor_residual[l*6+:6]=$signed(factor_data_q[l*6+:6])-6'sd8;
-                factor_more[l]=1'b1;
-            end
-        end
-    end
-    always_ff @(posedge clk) begin
-        if(factor_ready && vertical_valid_q && winograd_2d_q) begin
-            // Retiring a component ends the old column lifetime. A stalled
-            // slot never overwrites either operand; prefill seeds B first.
-            if(mode_c16_q) begin
-                if(vertical_prefill_q || vertical_group_q[0]) begin
-                    column_b[0][79:0]<=vertical_data_q[79:0];
-                    column_a[0][79:0]<=vertical_data_q[159:80];
-                end else for(integer l=0;l<16;l=l+1) begin
-                    c16_pair23_q[l*6+:6] <=
-                        6'($signed(vertical_data_q[l*5+:5]))-
-                        6'($signed(column_a[0][l*5+:5]));
-                    c16_pair23_q[(l+16)*6+:6] <=
-                        6'($signed(column_a[0][l*5+:5]))-
-                        6'($signed(vertical_data_q[(l+16)*5+:5]));
-                end
-            end else begin
-                if(vertical_prefill_q || vertical_component_q[0])
-                    column_b[vertical_channel_block_q]<=vertical_data_q;
-                else column_a[vertical_channel_block_q]<=vertical_data_q;
-            end
-        end
-    end
-
-    // Cached F23 reads have their own elastic stage. The DW25 window
-    // cannot backpressure this mutually exclusive request stream.
-    wire replay_read = replay_pairs && req_valid && request_accept_base;
-`ifdef V5_SIM_ASSERTS
-    always_ff @(posedge clk) if (rst_n && !clear && replay_pairs)
-        if (dw25_mode || replay_read !== req_fire) $fatal(1,"CACHE_READ_DRIFT");
-`endif
-    wire cache_write = save_pairs && factor_valid_q && factor_ready && factor_position_q[2];
-    v8_f23_right_tile_cache #(.BITS(TILE_BITS)) u_right_cache (
-        .clk(clk),.wr_en(cache_write),.wr_addr(tile_wr),
-        .wr_data({factor_component_q,factor_lane_valid_q,factor_data_q}),
-        .rd_en(replay_read),.rd_addr(tile_rd),.rd_data(right_read));
-`ifdef V5_SIM_ASSERTS
-    logic [TILE_BITS-1:0] reference_cache[0:4095];
-    logic [TILE_BITS-1:0] expected_tile;
-    logic check_tile;
-    always_ff @(posedge clk)begin
-        if(cache_write)reference_cache[tile_wr]<={factor_component_q,factor_lane_valid_q,factor_data_q};
-        if(replay_read)expected_tile<=reference_cache[tile_rd];
-        if(check_tile && rst_n && !clear && right_read!==expected_tile)$fatal(1,"F23_CACHE_EQUIVALENCE");
-        check_tile<=rst_n && !clear && replay_read;
-    end
-`endif
-    always_ff @(posedge clk)begin
-        if(!rst_n || clear || (cfg_valid && cfg_ready))begin
-            replay_pairs<=rst_n && !clear && cfg_pair_cache && cfg_output_channel_base!=0;
-            save_pairs<=rst_n && !clear && cfg_pair_cache && cfg_output_channel_base==0;
-            tile_rd<=0;tile_wr<=0;tile_pending<=0;
-        end else begin
-            if(cache_write)tile_wr<=tile_wr+1'b1;
-            if(factor_ready)tile_pending<=0;
-            if(replay_read)begin
-                tile_pending<=1;tile_rd<=tile_rd+1'b1;
-                tile_pos<=req_position;tile_group<=req_group;
-                tile_last<=(req_position==position_count_q-4 && req_group==group_count_q-1);
-            end
-        end
-    end
-    always_ff @(posedge clk) begin
-        if(!rst_n || clear) factor_valid_q<=1'b0;
-        else if(factor_ready)
-            factor_valid_q<=replay_pairs ? tile_pending : vertical_valid_q && !vertical_prefill_q;
-        if(factor_ready && replay_pairs && tile_pending)begin
-            {factor_component_q,factor_lane_valid_q,factor_data_q}<=right_read;
-            factor_position_q<=tile_pos;factor_group_q<=tile_group;factor_last_q<=tile_last;
-        end
-        if(factor_ready && vertical_valid_q && !vertical_prefill_q) begin
-            factor_data_q<=assembled_winograd_spike;
-            factor_lane_valid_q<=vertical_lane_valid_q;
-            factor_position_q<=vertical_position_q;factor_group_q<=vertical_group_q;
-            factor_component_q<=vertical_component_q;factor_last_q<=vertical_last_q;
-        end
-    end
 
     always_ff @(posedge clk) begin : reset_free_timing_payload
         integer payload_lane_index;
@@ -4042,16 +3917,6 @@ module v5_p24_conv_banked_window_provider #(
         // a fresh token publishes it. Capture without global reset/clear in
         // the CE cone, including on an abort edge; that edge clears validity.
         // FIFO priority and same-edge publication preserve latency and II=1.
-        if (phase_raw_rd_pipe2_valid_q) begin
-            phase_raw_rd_quad_q[0] <=
-                bank_rd_data[{2'd0, phase_raw_rd_pipe2_bank_q[1:0]}];
-            phase_raw_rd_quad_q[1] <=
-                bank_rd_data[{2'd1, phase_raw_rd_pipe2_bank_q[1:0]}];
-            phase_raw_rd_quad_q[2] <=
-                bank_rd_data[{2'd2, phase_raw_rd_pipe2_bank_q[1:0]}];
-            phase_raw_rd_quad_q[3] <=
-                bank_rd_data[{2'd3, phase_raw_rd_pipe2_bank_q[1:0]}];
-        end
         if (phase_raw_head_slot_ready) begin
             if (phase_raw_fifo_count_q != 0)
                 phase_raw_rsp_head_q <= {
@@ -4068,16 +3933,12 @@ module v5_p24_conv_banked_window_provider #(
             phase_raw_wr_cmd_data_q <= phase_raw_wr_data;
 
         if (response_stage_ready && response_token_valid) begin
-            rsp_dw_spike_q <= winograd_f23_q ? '0 : assembled_dw_spike;
+            rsp_dw_spike_q <= assembled_dw_spike;
             // Like the existing DW payload, the signed transform vector is
             // owned by rsp_valid_q; clear invalidates the token, not 160 data
             // reset pins. The arithmetic terminates at this response register.
             rsp_winograd_spike_q <= assembled_main;
-            rsp_residual_q <= assembled_residual;
         end
-
-        if (rsp_valid_q && response_ingress_ready && rsp_winograd_component_q[4])
-            rsp_winograd_spike_q <= rsp_residual_q;
 
         if (plan_stage_ready && geometry_valid_q)
             for (payload_lane_index = 0;
@@ -4101,25 +3962,16 @@ module v5_p24_conv_banked_window_provider #(
     end
 
     wire provider_sync_reset = !rst_n || clear;
-    wire prefill_slot_mode = winograd_2d_q && !prefill_done_q;
 
     always_ff @(posedge clk) begin : context_payload_no_reset
         if (context_stage_ready) begin
-            context_position_q <= prefill_slot_mode ? POS_W'(1<<(POS_W-1)) : req_position;
-            context_group_q <= prefill_slot_mode ? GROUP_ADDR_W'(prefill_group_q) : req_group;
+            context_position_q <= req_position;
+            context_group_q <= req_group;
             context_output_row_q <= expected_output_row_q;
             context_output_col_q <= expected_output_col_q;
-            if (winograd_2d_q && !prefill_slot_mode &&
-                (mode_c16_q ? (req_group==7) : ((req_group >> pow2_group_shift_q)==15))) begin
-                if (expected_output_col_q==output_w_q-2) begin
-                    context_output_col_q<=0;
-                    context_output_row_q<=expected_output_row_q+2;
-                end else context_output_col_q<=expected_output_col_q+2;
-            end
             context_depthwise_q <= (DW_TAPS_PER_PE == 25) ?
                 1'b0 : depthwise_q;
-            context_last_q <= !prefill_slot_mode &&
-                (req_position == position_count_q - request_position_step) &&
+            context_last_q <= (req_position == position_count_q - request_position_step) &&
                 (req_group == group_count_q - 1'b1);
         end
     end
@@ -4666,7 +4518,7 @@ module v5_p24_conv_banked_window_provider #(
                     256: pow2_group_shift_q <= 2'd3;
                     default: pow2_group_shift_q <= 2'd0;
                 endcase
-                expected_position_q <= cfg_pair_cache && cfg_output_channel_base!=0 ? POS_W'(4) : '0;
+                expected_position_q <= cfg_pf ? POS_W'(4) : '0;
                 expected_group_q <= '0;
                 expected_output_row_q <= cfg_output_row_base;
                 expected_output_col_q <= '0;
@@ -4903,23 +4755,14 @@ module v5_p24_conv_banked_window_provider #(
             if (response_stage_ready) begin
                 rsp_valid_q <= response_token_valid;
                 if (response_token_valid) begin
-                    rsp_position_q <= winograd_f23_q ? factor_position_q : slot_position_q;
-                    rsp_group_q <= winograd_f23_q ? factor_group_q : slot_group_q;
-                    rsp_depthwise_q <= winograd_f23_q ? 1'b0 : slot_depthwise_q;
-                    rsp_last_q <= (winograd_f23_q ? factor_last_q : slot_last_q) && !assembled_more;
-                    rsp_saved_last_q <= winograd_f23_q ? factor_last_q : slot_last_q;
-                    rsp_spike_q <= winograd_f23_q ? '0 : assembled_spike;
-                    rsp_winograd_component_q <= winograd_f23_q ?
-                        {assembled_more,factor_component_q} : 5'd0;
-                    rsp_lane_valid_q <= winograd_f23_q ? factor_lane_valid_q : assembled_lane_valid;
-                    rsp_dw_valid_q <= winograd_f23_q ? '0 : assembled_dw_valid;
+                    rsp_position_q <= slot_position_q;
+                    rsp_group_q <= slot_group_q;
+                    rsp_depthwise_q <= slot_depthwise_q;
+                    rsp_last_q <= slot_last_q;
+                    rsp_spike_q <= assembled_spike;
+                    rsp_lane_valid_q <= assembled_lane_valid;
+                    rsp_dw_valid_q <= assembled_dw_valid;
                 end
-            end
-
-            if (rsp_valid_q && response_ingress_ready && rsp_winograd_component_q[4]) begin
-                rsp_valid_q<=1'b1;
-                rsp_winograd_component_q[4]<=1'b0;
-                rsp_last_q<=rsp_saved_last_q;
             end
 
             if (slot_stage_ready) begin
@@ -4956,7 +4799,7 @@ module v5_p24_conv_banked_window_provider #(
                          seq_lane_index < BANK_READ_SLOTS;
                          seq_lane_index = seq_lane_index + 1)
                         slot_record_data_q[seq_lane_index] <=
-                            bank_rd_data[seq_lane_index];
+                            (DW_TAPS_PER_PE == 25) ? '0 : bank_rd_data[seq_lane_index];
                 end
             end
 
@@ -5225,12 +5068,16 @@ module v5_p24_conv_banked_window_provider #(
             end
 
             if (context_stage_ready) begin
-                context_valid_q <= (!dw25_mode && !replay_pairs && req_fire) || prefill_fire;
+                context_valid_q <= !dw25_mode && !pf_mode && req_fire;
             end
 
             if(dw25_mode) begin
                 physical_reads <= physical_reads + dw25_read_count;
                 if(dw25_read_count > max_parallel_reads) max_parallel_reads <= dw25_read_count;
+            end
+            if (pf_mode) begin
+                physical_reads <= physical_reads + 64'(pf_reads);
+                if (pf_reads > max_parallel_reads) max_parallel_reads <= pf_reads;
             end
             if (plan_fire) begin
                 physical_reads <= physical_reads + plan_read_count_q;
@@ -5266,7 +5113,7 @@ module v5_p24_conv_banked_window_provider #(
                 end else if (req_group == group_count_q - 1'b1) begin
                     expected_group_q <= '0;
                     expected_position_q <= expected_position_q +
-                        (replay_pairs ? POS_W'(8) : POS_W'(request_position_step));
+                        (pf_mode ? POS_W'(8) : POS_W'(request_position_step));
                     if (expected_output_col_q == output_w_q -
                         (winograd_2d_q ? 16'd2 : 16'(request_position_step))) begin
                         expected_output_col_q <= '0;
@@ -5645,7 +5492,7 @@ module v8_conv_dw25_window #(
             for(integer r=0;r<7;r++)
                 expected_row_q[r*72+:72]<=bank_rd_data[((int'(ret1_origin_q)+r*7)%16)*72+:72];
         if(rst_n && !clear && ret2_valid_q && selected_row!==expected_row_q)
-            $fatal(1,"R16Q_DW_BANK_ROTATION_MISMATCH");
+            $fatal(1,"DW_BANK_ROTATION_MISMATCH");
     end
 `endif
     logic [510:0] returned_column;
@@ -5996,23 +5843,4 @@ module v8_conv_dw25_window #(
     end
     // synthesis translate_on
 `endif
-endmodule
-
-// One 4096 x 9 simple dual-port RAM per slice, and one partial slice.
-// Each word is still written and returned atomically with one read edge.
-module v8_f23_right_tile_cache #(parameter integer BITS=228)(
-    input wire clk,wr_en,rd_en,
-    input wire [11:0] wr_addr,rd_addr,
-    input wire [BITS-1:0] wr_data,output wire [BITS-1:0] rd_data);
-    for(genvar k=0;k<(BITS+8)/9;k++) begin:g_slice
-        localparam integer W=(BITS-k*9<9)?BITS-k*9:9;
-        (* ram_style="block",ram_decomp="area",cascade_height=1 *)
-        logic [W-1:0] memory [0:4095];
-        logic [W-1:0] rd_q;
-        always_ff @(posedge clk) begin
-            if(wr_en)memory[wr_addr]<=wr_data[k*9+:W];
-            if(rd_en)rd_q<=memory[rd_addr];
-        end
-        assign rd_data[k*9+:W]=rd_q;
-    end
 endmodule

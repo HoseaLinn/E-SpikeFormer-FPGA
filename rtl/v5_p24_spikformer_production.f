@@ -1,6 +1,4 @@
-# Exact P24 board-production RTL whitelist. Dense-packed Spike only.
-# Every active source is intentionally flat in rtl/. Legacy and experimental
-# HDL is preserved under rtl/Deprecrated/ and is never included here.
+# ZCU102 300.000 MHz board-production RTL whitelist (77 files).
 rtl/v5_rgb_stem16_vector_datapath.sv
 rtl/v5_conv_stem16_snn_core.sv
 rtl/v5_rgb_stem16_tap4_datapath.sv
@@ -22,12 +20,12 @@ rtl/v5_p24_local_replay_operator.sv
 rtl/v5_p24_batch_result_postprocess.sv
 rtl/v5_p24_result_identity_join.sv
 rtl/v5_p24_conv_exact_event_support_sidecar.sv
+rtl/v10_axi_r_slice.sv
+rtl/v10_raster_pair_feeder.sv
 rtl/v5_p24_conv_banked_window_provider.sv
 rtl/v5_p24_conv_frame_store.sv
 rtl/v5_p24_conv_q6_identity_store.sv
 rtl/v5_p24_conv_q6_identity_store_signed12.sv
-# RSHR is production-contained in the descriptor/Core/supervisor chain below;
-# no experiment-only halo scheduler source is admitted to this whitelist.
 rtl/v5_p24_conv_snn_core.sv
 rtl/v5_p24_conv_stage12_supervisor.sv
 rtl/v5_p24_conv_stage12_chain.sv
@@ -45,9 +43,9 @@ rtl/v5_p24_batch_result_store_router.sv
 rtl/v5_p24_stage3_downsample_activation_provider.sv
 rtl/v5_p24_dual_context_store.sv
 rtl/v5_p24_transformer_weighted_layer.sv
-rtl/v5_p24_attention_operand_store.sv
-rtl/v5_p24_attention_reduce32x4.sv
-rtl/v5_p24_attention_core.sv
+rtl/v9_acc4x12.sv
+rtl/v9_sat_event_lane.sv
+rtl/v9_sat_attention_subsystem.sv
 rtl/v5_p24_gap_vector_accumulator.sv
 rtl/v5_transformer_program_rom.sv
 rtl/v5_p24_transformer_program_adapter.sv
@@ -70,7 +68,6 @@ rtl/v5_p24_production_bd_wrapper.v
 rtl/v8_bitplane_weight_decoder.sv
 rtl/v8_bitplane_axi_reader.sv
 rtl/v8_bitplane_weight_lookup.sv
-
 rtl/v8_tf_fourbank_activation_store.sv
 rtl/v8_tf_dual_position_compute.sv
 rtl/v8_tf_private_linear_endpoint.sv

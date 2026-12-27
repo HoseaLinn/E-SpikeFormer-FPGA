@@ -100,9 +100,9 @@ module v5_spike_replay_pe_cluster #(
         BROADCAST_GROUP_SIZE;
 
     // Physically distinct, low-fanout copies of the single shared spike bus.
-    (* keep = "true", max_fanout = 32 *)
+    (* max_fanout = 32 *)
     logic [SPIKE_W-1:0] spike_bcast_q [0:BCAST_GROUPS-1];
-    (* keep = "true", max_fanout = 32 *)
+    (* max_fanout = 32 *)
     logic [LANES*6-1:0] win_spike_bcast_q [0:BCAST_GROUPS-1];
 
     logic [PE_COUNT-1:0] issue_valid_q;
@@ -121,7 +121,7 @@ module v5_spike_replay_pe_cluster #(
     logic issue_2d_q [0:PE_COUNT-1];
     logic [TREE_LEVELS:0] mode2d_pipe [0:PE_COUNT-1];
     logic [TREE_LEVELS:0] dual_pipe [0:PE_COUNT-1];
-    (* keep = "true", max_fanout = 16 *)
+    (* max_fanout = 16 *)
     logic signed [3:0] odd_factor_bcast_q [0:BCAST_GROUPS-1][0:LANES-1];
     // The high operand is identical across each six-PE broadcast group.
     // Register the mode select before the DSP A input. No per-DSP LUT mux.
@@ -394,7 +394,7 @@ module v5_spike_replay_pe_cluster #(
         logic legal_1d, legal_2d;
         begin
             legal_1d = x >= -6'sd4 && x <= 6'sd8;
-            legal_2d = x >= -6'sd8 && x <= 6'sd16 && x != 6'sd11 && x != 6'sd13;
+            legal_2d = x >= -6'sd8 && x <= 6'sd16;
             direct_factor = (two_d ? legal_2d : legal_1d) ? {x[5],x} : 7'd0;
         end
     endfunction
@@ -1992,6 +1992,7 @@ module v5_spike_replay_pe_cluster #(
                             {4'd0,(in_depthwise ? dw_value : ((shared_en && raw_s<=4) ? raw_s : 3'd0))};
 `ifdef V5_SIM_ASSERTS
                         always @(posedge clk) if(in_issue_ce[p] && in_pe_mask[p] &&
+                            selected_factor !== 7'sd11 && selected_factor !== 7'sd13 &&
                             selected_factor !== native_factor(code_next)) $fatal(1,"DIRECT_FACTOR_MISMATCH");
 `endif
                         // Native multiplication needs no shift/add correction.

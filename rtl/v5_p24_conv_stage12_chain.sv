@@ -88,6 +88,7 @@ module v5_p24_conv_stage12_chain #(
 
     // Campaign-stable diagnostic bits for normal ops5/10/11/15/16.
     input  tri1 [4:0] winograd_layer_enable,
+    input  tri0 [2:0] wino_abl_ctrl,
 
     // Resident RGB image and stem parameter preload.  Transfers are accepted
     // only while the inference sequencer and stem are idle.
@@ -346,6 +347,10 @@ module v5_p24_conv_stage12_chain #(
     logic [5:0] schedule_support_r2_row_count;
     logic [5:0] schedule_support_r1_row_start;
     logic [5:0] schedule_support_r1_row_count;
+    // V10: whole 2x2 tile rows for Winograd conv1. The first stripe grows downwards, the last one upwards.
+    wire tile_r1_round = (ENABLE_WINOGRAD_F23 != 0) && (&winograd_layer_enable) && schedule_support_r1_row_count[0];
+    wire [5:0] tile_r1_row_start = schedule_support_r1_row_start - 6'(tile_r1_round && (schedule_support_r1_row_start != 0));
+    wire [5:0] tile_r1_row_count = schedule_support_r1_row_count + 6'(tile_r1_round);
 
     // Keep the supervisor's native idle certificate separate from the public
     // start handshake.  Resident tuple cuts must be able to drain while their
@@ -1331,8 +1336,8 @@ module v5_p24_conv_stage12_chain #(
         .stripe_output_row_count(schedule_output_row_count),
         .stripe_support_r2_row_start(schedule_support_r2_row_start),
         .stripe_support_r2_row_count(schedule_support_r2_row_count),
-        .stripe_support_r1_row_start(schedule_support_r1_row_start),
-        .stripe_support_r1_row_count(schedule_support_r1_row_count),
+        .stripe_support_r1_row_start(tile_r1_row_start),
+        .stripe_support_r1_row_count(tile_r1_row_count),
         .busy(descriptor_busy),
         .done(descriptor_done), .fault(descriptor_fault),
         .active_stripe_mode(descriptor_active_stripe_mode),
@@ -1435,6 +1440,7 @@ module v5_p24_conv_stage12_chain #(
         .clear_prov_ready_dedicated(p24_core_prov_ready_clear),
         .clear_frame_dedicated(p24_core_frame_clear),
         .winograd_layer_enable(winograd_layer_enable),
+        .wino_abl_ctrl(wino_abl_ctrl),
         .desc_wr_valid(desc_wr_valid), .desc_wr_ready(desc_wr_ready),
         .desc_wr_index(desc_wr_index), .desc_logical_op(desc_logical_op),
         .desc_input_h(desc_input_h),

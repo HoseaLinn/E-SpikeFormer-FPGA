@@ -1,8 +1,8 @@
 // Verification model; public primitive interface follows the installed AMD library.
-// Must pass tb_dsp_port before use; no SDF/timing or general DSP behavior claim.
+// Supports ONE48 multiply (with optional B pre-adder BMULTSEL="AD", PREADDINSEL="B"),
+// direct ONE48/TWO24/FOUR12 add/accumulate (USE_MULT="NONE").
 `timescale 1ps/1ps
 module DSP48E2 #(
-
   parameter integer ACASCREG = 1,
   parameter integer ADREG = 1,
   parameter integer ALUMODEREG = 1,
@@ -103,66 +103,141 @@ module DSP48E2 #(
   input RSTP
 );
 
-  localparam integer VERIFICATION_FAST_MODEL=1;
-  // Verification-only specialization. Never add to the production file list.
-  // Registered multiply, direct ONE48 add/accumulate and TWO24 add only.
-  logic [29:0] a1=0,a2=0;
-  logic [17:0] b1=0,b2=0;
-  logic [8:0] opmode_q=0;
-  logic signed [44:0] m=0;
-  logic [47:0] cq=0,pq=0,x,z,result; wire [47:0] cc=(CREG==0)?C:cq;
-  wire [8:0] opm=(OPMODEREG==0)?OPMODE:opmode_q;
-  wire [29:0] aa=(AREG==0)?A:a2;
-  wire [17:0] bb=(BREG==0)?B:b2;
-  wire signed [44:0] product=$signed(aa[26:0])*$signed(bb);
-  wire signed [44:0] mm=(MREG==0)?product:m;
-  assign P=(PREG==0)?result:pq;assign PCOUT=(PREG==0)?result:pq;
-  assign ACOUT=aa;assign BCOUT=bb;
-  assign {CARRYCASCOUT,CARRYOUT,MULTSIGNOUT,OVERFLOW,UNDERFLOW,PATTERNBDETECT,PATTERNDETECT,XOROUT}=0;
+  localparam integer VERIFICATION_FAST_MODEL = 1;
+  logic [29:0] a1 = 0, a2 = 0;
+  logic [17:0] b1 = 0, b2 = 0;
+  logic [26:0] dq = 0, adq = 0;
+  logic [4:0]  inmode_q = 0;
+  logic [8:0]  opmode_q = 0;
+  logic signed [44:0] m = 0;
+  logic [47:0] cq = 0, pq = 0, x, y, z, w, result;
+
+  wire [47:0] cc = (CREG == 0) ? C : cq;
+  wire [8:0]  opm = (OPMODEREG == 0) ? OPMODE : opmode_q;
+  wire [4:0]  inm = (INMODEREG == 0) ? INMODE : inmode_q;
+  wire [29:0] aa = (AREG == 0) ? A : a2;
+  wire [17:0] bb = (BREG == 0) ? B : b2;
+
+  // Pre-adder (matches AMD UNISIM DSP48E2.v exactly)
+  wire [26:0] d_data = (DREG == 0) ? D : dq;
+  wire [17:0] b2b1 = ((PREADDINSEL == "B") && inm[1]) ? 18'd0 : (inm[4] ? b1 : bb);
+  wire [26:0] a2a1 = ((PREADDINSEL == "A") && inm[1]) ? 27'd0 : (inm[0] ? a1[26:0] : aa[26:0]);
+  wire [26:0] preadd_ab = (PREADDINSEL == "B") ? {{9{b2b1[17]}}, b2b1} : a2a1;
+  wire [26:0] d_mux = inm[2] ? d_data : 27'd0;
+  wire [26:0] ad_in = inm[3] ? (d_mux - preadd_ab) : (d_mux + preadd_ab);
+  wire [26:0] ad_data = (ADREG == 0) ? ad_in : adq;
+
+  wire [26:0] a_mult = (AMULTSEL == "A") ? a2a1 : ad_data;
+  wire [17:0] b_mult = (BMULTSEL == "B") ? b2b1 : ad_data[17:0];
+  wire signed [44:0] product = (USE_MULT == "NONE") ? 45'sd0 : ($signed(a_mult) * $signed(b_mult));
+  wire signed [44:0] mm = (MREG == 0) ? product : m;
+
+  assign P = (PREG == 0) ? result : pq;
+  assign PCOUT = (PREG == 0) ? result : pq;
+  assign ACOUT = aa;
+  assign BCOUT = bb;
+  assign {CARRYCASCOUT, CARRYOUT, MULTSIGNOUT, OVERFLOW, UNDERFLOW, PATTERNBDETECT, PATTERNDETECT, XOROUT} = 0;
+
   always_comb begin
-    x=0;z=0;
-    if(USE_MULT=="MULTIPLY") begin
-      x={{3{mm[44]}},mm};
-      z=opm[6:4]==3'b001 ? PCIN : opm[6:4]==3'b011 ? cc : 48'd0;
+    x = 48'd0; y = 48'd0; z = 48'd0; w = 48'd0;
+    if (USE_MULT == "MULTIPLY") begin
+      x = {{3{mm[44]}}, mm};
+      z = (opm[6:4] == 3'b001) ? PCIN : (opm[6:4] == 3'b011) ? cc : 48'd0;
+      w = (opm[8:7] == 2'b11) ? cc : 48'd0;
     end else begin
-      x={aa,bb};
-      case(opm[6:4])3'b011:z=cc;3'b010:z=pq;default:z=0;endcase
+      case (opm[1:0])
+        2'b00: x = 48'd0;
+        2'b10: x = pq;
+        2'b11: x = {aa, bb};
+        default: x = 48'd0;
+      endcase
+      case (opm[3:2])
+        2'b00: y = 48'd0;
+        2'b11: y = cc;
+        default: y = 48'd0;
+      endcase
+      case (opm[6:4])
+        3'b000: z = 48'd0;
+        3'b010: z = pq;
+        3'b011: z = cc;
+        default: z = 48'd0;
+      endcase
+      case (opm[8:7])
+        2'b00: w = 48'd0;
+        2'b11: w = cc;
+        default: w = 48'd0;
+      endcase
     end
-    if(USE_SIMD=="TWO24")result={24'(x[47:24]+z[47:24]),24'(x[23:0]+z[23:0])};
-    else result=x+z+((opm[8:7]==2'b11)?cc:48'd0);
+
+    if (USE_SIMD == "FOUR12") begin
+      result = {
+        12'(x[47:36] + y[47:36] + z[47:36] + w[47:36]),
+        12'(x[35:24] + y[35:24] + z[35:24] + w[35:24]),
+        12'(x[23:12] + y[23:12] + z[23:12] + w[23:12]),
+        12'(x[11:0]  + y[11:0]  + z[11:0]  + w[11:0])
+      };
+    end else if (USE_SIMD == "TWO24") begin
+      result = {
+        24'(x[47:24] + y[47:24] + z[47:24] + w[47:24]),
+        24'(x[23:0]  + y[23:0]  + z[23:0]  + w[23:0])
+      };
+    end else begin
+      result = x + y + z + w;
+    end
   end
-  always @(posedge CLK or posedge glbl.GSR)begin
-    if(glbl.GSR)begin a1<=0;a2<=0;b1<=0;b2<=0;opmode_q<=0;cq<=0;m<=0;pq<=0;end
-    else begin
-      if(RSTA)begin a1<=0;a2<=0;end
+
+  always @(posedge CLK or posedge glbl.GSR) begin
+    if (glbl.GSR) begin
+      a1 <= 0; a2 <= 0; b1 <= 0; b2 <= 0; dq <= 0; adq <= 0;
+      inmode_q <= 0; opmode_q <= 0; cq <= 0; m <= 0; pq <= 0;
+    end else begin
+      if (RSTA) begin a1 <= 0; a2 <= 0; end
       else begin
-        if(CEA1)a1<=A;
-        if(CEA2)a2<=(AREG==2)?a1:A;
+        if (CEA1) a1 <= A;
+        if (CEA2) a2 <= (AREG == 2) ? a1 : A;
       end
-      if(RSTB)begin b1<=0;b2<=0;end
+      if (RSTB) begin b1 <= 0; b2 <= 0; end
       else begin
-        if(CEB1)b1<=B;
-        if(CEB2)b2<=(BREG==2)?b1:B;
+        if (CEB1) b1 <= B;
+        if (CEB2) b2 <= (BREG == 2) ? b1 : B;
       end
-      if(RSTCTRL)opmode_q<=0;else if(CECTRL)opmode_q<=OPMODE;
-      if(RSTC)cq<=0;else if(CEC)cq<=C;
-      if(RSTM)m<=0;else if(CEM)m<=product;
-      if(RSTP)pq<=0;else if(CEP)pq<=result;
-      if(CEP&&!RSTP)begin
-        if(ALUMODE!=0||CARRYIN||CARRYINSEL!=0||(opm[8:7]!=0&&opm!=9'b110010101))$fatal(1,"FAST_DSP_UNSUPPORTED_CONTROL");
-        if(USE_MULT=="MULTIPLY"&&opm!=9'b000000101&&opm!=9'b000010101&&opm!=9'b000110101&&opm!=9'b110010101)$fatal(1,"FAST_DSP_UNSUPPORTED_MULT_MODE");
-        if(USE_MULT=="NONE"&&opm!=9'b000110011&&opm!=9'b000100011)$fatal(1,"FAST_DSP_UNSUPPORTED_ADD_MODE");
+      if (RSTD) begin dq <= 0; adq <= 0; end
+      else begin
+        if (CED) dq <= D;
+        if (CEAD) adq <= ad_in;
+      end
+      if (RSTINMODE) inmode_q <= 0; else if (CEINMODE) inmode_q <= INMODE;
+      if (RSTCTRL) opmode_q <= 0; else if (CECTRL) opmode_q <= OPMODE;
+      if (RSTC) cq <= 0; else if (CEC) cq <= C;
+      if (RSTM) m <= 0; else if (CEM) m <= product;
+      if (RSTP) pq <= 0; else if (CEP) pq <= result;
+      if (CEP && !RSTP) begin
+        if (ALUMODE != 0 || CARRYIN || CARRYINSEL != 0 || (opm[8:7] != 0 && opm != 9'b110010101))
+          $fatal(1, "FAST_DSP_UNSUPPORTED_CONTROL");
+        if (USE_MULT == "MULTIPLY" && opm != 9'b000000101 && opm != 9'b000010101 && opm != 9'b000110101 && opm != 9'b110010101)
+          $fatal(1, "FAST_DSP_UNSUPPORTED_MULT_MODE");
+        if (USE_MULT == "NONE" &&
+            opm != 9'b000110011 && opm != 9'b000100011 &&
+            opm != 9'b000000000 && opm != 9'b000100000 &&
+            opm != 9'b000000011 && opm != 9'b000001100 && opm != 9'b000101100)
+          $fatal(1, "FAST_DSP_UNSUPPORTED_ADD_MODE opm=%b", opm);
       end
     end
   end
-  // PREG=0 is qualified only for the non-feedback direct TWO24 sum.
-  always @(posedge CLK) if(PREG==0 && !glbl.GSR) begin
-    if(opm!=9'b000110011 || ALUMODE!=0 || CARRYIN || CARRYINSEL!=0 || INMODE!=0)
-      $fatal(1,"FAST_DSP_UNSUPPORTED_COMBINATIONAL_SUM_CONTROL");
+
+  always @(posedge CLK) if (PREG == 0 && !glbl.GSR) begin
+    if (opm != 9'b000110011 || ALUMODE != 0 || CARRYIN || CARRYINSEL != 0 || INMODE != 0)
+      $fatal(1, "FAST_DSP_UNSUPPORTED_COMBINATIONAL_SUM_CONTROL");
   end
+
   initial begin
-    if(PREG==0 && (USE_MULT!="NONE" || USE_SIMD!="TWO24" || AREG!=0 || BREG!=0 || MREG!=0 || DREG!=0 || ADREG!=0))
-      $fatal(1,"FAST_DSP_UNSUPPORTED_COMBINATIONAL_SUM_PARAMETER");
-    if((PREG!=0&&PREG!=1)||OPMODEREG>1||ALUMODEREG!=0||CREG>1||(PREG==0&&CREG!=0)||INMODEREG!=0||CARRYINREG!=0||CARRYINSELREG!=0||AREG>2||BREG>2||A_INPUT!="DIRECT"||B_INPUT!="DIRECT"||AMULTSEL!="A"||BMULTSEL!="B"||USE_PATTERN_DETECT!="NO_PATDET")$fatal(1,"FAST_DSP_UNSUPPORTED_PARAMETER");
+    if (PREG == 0 && (USE_MULT != "NONE" || USE_SIMD != "TWO24" || AREG != 0 || BREG != 0 || MREG != 0 || DREG != 0 || ADREG != 0))
+      $fatal(1, "FAST_DSP_UNSUPPORTED_COMBINATIONAL_SUM_PARAMETER");
+    if ((PREG != 0 && PREG != 1) || OPMODEREG > 1 || ALUMODEREG != 0 || CREG > 1 ||
+        (PREG == 0 && CREG != 0) || INMODEREG > 1 || CARRYINREG != 0 || CARRYINSELREG != 0 ||
+        AREG > 2 || BREG > 2 || DREG > 1 || ADREG > 1 ||
+        A_INPUT != "DIRECT" || B_INPUT != "DIRECT" || AMULTSEL != "A" ||
+        (BMULTSEL != "B" && BMULTSEL != "AD") || USE_PATTERN_DETECT != "NO_PATDET")
+      $fatal(1, "FAST_DSP_UNSUPPORTED_PARAMETER");
   end
 endmodule

@@ -86,6 +86,17 @@ module v5_p24_production_axi_lite_top #(
     output logic s_axi_rvalid,
     input  logic s_axi_rready,
 
+    output logic [31:0] m_axi_tf_araddr,
+    output logic [7:0] m_axi_tf_arlen,
+    output logic [2:0] m_axi_tf_arsize,
+    output logic [1:0] m_axi_tf_arburst,
+    output logic m_axi_tf_arvalid,
+    input  logic m_axi_tf_arready,
+    input  logic [63:0] m_axi_tf_rdata,
+    input  logic [1:0] m_axi_tf_rresp,
+    input  logic m_axi_tf_rvalid,
+    input  logic m_axi_tf_rlast,
+    output logic m_axi_tf_rready,
     output logic [31:0] m_axi_araddr,
     output logic [7:0] m_axi_arlen,
     output logic [2:0] m_axi_arsize,
@@ -298,6 +309,8 @@ module v5_p24_production_axi_lite_top #(
     // 1 enables all 196 resident positions. Physical metadata is always 196.
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_TF_SUPPORT_SCOPE = 'h22c;
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_TF_SUPPORT_ACTIVE_SCOPE = 'h230;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_V8_WINO_ABL_CTRL = 'h234;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_V8_WINO_ABL_ACTIVE = 'h238;
     // Streaming Ring-Buffer Campaign extension (0x240..0x258): enables up to
     // 65,535-image zero-bubble continuous cross-image campaigns over a bounded
     // DDR ring buffer [IMAGE_BASE .. LAST_IMAGE_BASE] gated by write credits.
@@ -310,6 +323,8 @@ module v5_p24_production_axi_lite_top #(
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_STREAM_ACCEPTED_RESULTS = 'h258;
     logic tf_support_full_positions_q;
     logic pipeline_start_tf_support_full_positions_q;
+    logic [3:0] wino_abl_ctrl_q;
+    logic [3:0] pipeline_start_wino_abl_ctrl_q;
     logic [5:0] f23_layer_enable_q;
     logic [5:0] pipeline_start_f23_layer_enable_q;
     logic f23_write_error_q;
@@ -820,6 +835,10 @@ module v5_p24_production_axi_lite_top #(
         !(|tf_support_scope_write_value[31:1]);
     wire tf_support_scope_write_valid = runtime_programming_idle &&
         tf_support_scope_data_ok;
+    wire [31:0] wino_abl_ctrl_write_value =
+        merge_wstrb({28'd0, wino_abl_ctrl_q}, write_data, write_strb);
+    wire wino_abl_ctrl_data_ok = !(|wino_abl_ctrl_write_value[31:4]);
+    wire wino_abl_ctrl_write_valid = runtime_programming_idle && wino_abl_ctrl_data_ok;
     wire [31:0] stream_config_programmed_value =
         {stream_total_images_q, 15'd0, stream_ring_enable_q};
     wire [31:0] stream_config_write_value =
@@ -1583,6 +1602,8 @@ module v5_p24_production_axi_lite_top #(
                     ((write_addr == REG_V8_F23_MASK) && !f23_mask_write_valid) ||
                     ((write_addr == REG_TF_SUPPORT_SCOPE) && !tf_support_scope_write_valid) ||
                     (write_addr == REG_TF_SUPPORT_ACTIVE_SCOPE) ||
+                    ((write_addr == REG_V8_WINO_ABL_CTRL) && !wino_abl_ctrl_write_valid) ||
+                    (write_addr == REG_V8_WINO_ABL_ACTIVE) ||
                     ((write_addr == REG_STREAM_CONFIG) && !stream_config_write_valid) ||
                     ((write_addr == REG_STREAM_WRITE_SEQ) && !stream_write_seq_write_valid);
             end else begin
@@ -1734,6 +1755,8 @@ module v5_p24_production_axi_lite_top #(
                     REG_TF_SUPPORT_SCOPE: s_axi_rdata <= {31'd0, tf_support_full_positions_q};
                     REG_TF_SUPPORT_ACTIVE_SCOPE: s_axi_rdata <=
                         {31'd0, pipeline_start_tf_support_full_positions_q};
+                    REG_V8_WINO_ABL_CTRL: s_axi_rdata <= {28'd0, wino_abl_ctrl_q};
+                    REG_V8_WINO_ABL_ACTIVE: s_axi_rdata <= {28'd0, pipeline_start_wino_abl_ctrl_q};
                     REG_HP0_WINDOW_MAGIC: s_axi_rdata <= 32'h4850_4f01;
                     REG_HP0_WINDOW_DEPTH: s_axi_rdata <= HP0_MAX_OUTSTANDING_BURSTS;
                     REG_HP0_WINDOW_PEAK: s_axi_rdata <= {23'd0, hp0_outstanding_peak_q};
@@ -1794,6 +1817,7 @@ module v5_p24_production_axi_lite_top #(
             top5_select_q <= 3'd0;
             f23_layer_enable_q <= 6'h3f;
             tf_support_full_positions_q <= 1'b1;
+            wino_abl_ctrl_q <= 4'd0;
             stream_ring_enable_q <= 1'b0;
             stream_total_images_q <= 16'd16;
             stream_write_seq_q <= 32'd0;
@@ -1841,6 +1865,8 @@ module v5_p24_production_axi_lite_top #(
                 REG_V8_RESULT_POP: begin end
                 REG_TF_SUPPORT_SCOPE: if (tf_support_scope_write_valid)
                     tf_support_full_positions_q <= tf_support_scope_write_value[0];
+                REG_V8_WINO_ABL_CTRL: if (wino_abl_ctrl_write_valid)
+                    wino_abl_ctrl_q <= wino_abl_ctrl_write_value[3:0];
                 REG_V8_F23_MASK: if (f23_mask_write_valid)
                     f23_layer_enable_q <= f23_mask_write_value[5:0];
                 REG_STREAM_CONFIG: if (stream_config_write_valid) begin
@@ -1908,6 +1934,7 @@ module v5_p24_production_axi_lite_top #(
             pipeline_start_last_image_base_q <= IMAGE_BASE_RESET;
             pipeline_start_f23_layer_enable_q <= 6'h3f;
             pipeline_start_tf_support_full_positions_q <= 1'b1;
+            pipeline_start_wino_abl_ctrl_q <= 4'd0;
         end else if (soft_reset_pulse_q || clear_status_pulse_q) begin
             pipeline_start_pending_q <= 1'b0;
         end else if (start_pulse_q) begin
@@ -1915,6 +1942,7 @@ module v5_p24_production_axi_lite_top #(
             pipeline_start_nonce_q <= run_nonce_q;
             pipeline_start_f23_layer_enable_q <= f23_layer_enable_q;
             pipeline_start_tf_support_full_positions_q <= tf_support_full_positions_q;
+            pipeline_start_wino_abl_ctrl_q <= wino_abl_ctrl_q;
             pipeline_start_image_base0_q <= image_base_q;
             pipeline_start_image_base1_q <= image_base1_q;
             pipeline_start_generation_q <= next_start_generation;
@@ -2700,6 +2728,7 @@ module v5_p24_production_axi_lite_top #(
         .start_nonce(pipeline_start_nonce_q),
         .winograd_layer_enable(pipeline_start_f23_layer_enable_q),
         .tf_support_full_positions(pipeline_start_tf_support_full_positions_q),
+        .wino_abl_ctrl(pipeline_start_wino_abl_ctrl_q),
         .image_base_addr({32'd0, pipeline_start_image_base0_q}),
         .image_base_addr1({32'd0, pipeline_start_image_base1_q}),
         .batch_generation(pipeline_start_generation_q),
@@ -2807,6 +2836,7 @@ module v5_p24_production_axi_lite_top #(
         .hp_response_errors(unused_hp_response_errors),
         .inter_image_attention_loan_active(
             pipeline_attention_loan_active),
+        .m_axi_tf_araddr(m_axi_tf_araddr), .m_axi_tf_arlen(m_axi_tf_arlen), .m_axi_tf_arsize(m_axi_tf_arsize), .m_axi_tf_arburst(m_axi_tf_arburst), .m_axi_tf_arvalid(m_axi_tf_arvalid), .m_axi_tf_arready(m_axi_tf_arready), .m_axi_tf_rdata(m_axi_tf_rdata), .m_axi_tf_rresp(m_axi_tf_rresp), .m_axi_tf_rvalid(m_axi_tf_rvalid), .m_axi_tf_rlast(m_axi_tf_rlast), .m_axi_tf_rready(m_axi_tf_rready),
         .m_axi_araddr(m_axi_araddr),
         .m_axi_arlen(m_axi_arlen),
         .m_axi_arsize(m_axi_arsize),

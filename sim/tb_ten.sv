@@ -287,6 +287,43 @@ module tb_zcu102_fullchain #(
         dut.u_fullchain.c1_operator_start_valid &&
         !dut.u_fullchain.c1_operator_start_ready;
 
+    // Second HP port, 64-bit core side: ordered bursts, 8 outstanding, first beat after TF_PORT_LAT cycles,
+    // at most TF_PORT_RATE beats per 16 cycles, no address accept in one 5 ns slot out of 80 ns.
+    logic [31:0] tfp_araddr; logic [7:0] tfp_arlen; logic [2:0] tfp_arsize; logic [1:0] tfp_arburst, tfp_rresp;
+    logic tfp_arvalid, tfp_arready, tfp_rvalid = 0, tfp_rlast = 0, tfp_rready; logic [63:0] tfp_rdata = '0;
+    integer tfp_lat = 24, tfp_rate = 16; initial begin void'($value$plusargs("TF_PORT_LAT=%d", tfp_lat)); void'($value$plusargs("TF_PORT_RATE=%d", tfp_rate)); end
+    logic [31:0] tfp_qa [0:7]; integer tfp_ql [0:7]; longint unsigned tfp_qt [0:7], tfp_now = 0, tfp_beats = 0, tfp_ars = 0;
+    integer tfp_h = 0, tfp_t = 0, tfp_n = 0;
+    assign tfp_rresp = 2'b00; assign tfp_arready = rst_n && (tfp_n < 8) && (tfp_now % 24 != 7);
+    always @(posedge clk) begin : tf_port_model
+        automatic bit take; take = tfp_arvalid && tfp_arready; tfp_now <= tfp_now + 1;
+        if (!rst_n) begin tfp_h = 0; tfp_t = 0; tfp_n = 0; tfp_rvalid <= 0; end
+        else begin
+            if (tfp_rvalid && !tfp_rready) ;
+            else begin
+                tfp_rvalid <= 0;
+                if (tfp_n > 0 && tfp_now >= tfp_qt[tfp_h] && (tfp_now % 16) < tfp_rate) begin
+                    tfp_rvalid <= 1; tfp_rdata <= ddr_word(tfp_qa[tfp_h]); tfp_rlast <= (tfp_ql[tfp_h] == 1); tfp_beats = tfp_beats + 1;
+                    tfp_qa[tfp_h] = tfp_qa[tfp_h] + 8; tfp_ql[tfp_h] = tfp_ql[tfp_h] - 1;
+                    if (tfp_ql[tfp_h] == 0) begin tfp_h = (tfp_h + 1) % 8; tfp_n = tfp_n - 1; end
+                end
+            end
+            if (take) begin
+                if (tfp_arsize != 3 || tfp_arburst != 1 || tfp_araddr[2:0] != 0 || int'(tfp_araddr[11:0]) + (int'(tfp_arlen)+1)*8 > 4096) $fatal(1, "TF_PORT_ILLEGAL_BURST");
+                tfp_qa[tfp_t] = tfp_araddr; tfp_ql[tfp_t] = int'(tfp_arlen) + 1; tfp_qt[tfp_t] = tfp_now + 64'(tfp_lat);
+                tfp_t = (tfp_t + 1) % 8; tfp_n = tfp_n + 1; tfp_ars = tfp_ars + 1;
+            end
+        end
+    end
+    final $display("TF_PORT beats64=%0d bursts=%0d lat=%0d rate=%0d/16", tfp_beats, tfp_ars, tfp_lat, tfp_rate);
+    logic [5:0] tb_wino_mask = 6'd31;
+    logic [3:0] tb_wino_abl_ctrl = 4'd0;
+    initial begin
+        integer tmp_mask, tmp_ctrl;
+        if ($value$plusargs("WINO_MASK=%d", tmp_mask)) tb_wino_mask = tmp_mask[5:0];
+        if ($value$plusargs("V8_WINO_ABL_CTRL=%d", tmp_ctrl)) tb_wino_abl_ctrl = tmp_ctrl[3:0];
+        $display("TB_RUNTIME_CFG mask=%0d ctrl=%0d", tb_wino_mask, tb_wino_abl_ctrl);
+    end
     v5_p24_production_pipeline #(
         .ATTENTION_LANES(8),
         .ENABLE_R9_DSP_PAIR(1),
@@ -340,7 +377,7 @@ module tb_zcu102_fullchain #(
         .STEM_BIAS_RECORDS(2),
         .MAX_CAMPAIGN_IMAGES(PROFILE_MAX_CAMPAIGN_IMAGES)
     ) dut (
-        .winograd_layer_enable(6'd31),.tf_support_full_positions(1'b1),
+        .winograd_layer_enable(tb_wino_mask),.wino_abl_ctrl(tb_wino_abl_ctrl),.tf_support_full_positions(1'b1),
         .clk(clk), .rst_n(rst_n), .clear(clear), .clear_ready(clear_ready),
         .start_valid(start_valid), .start_ready(start_ready),
         .start_nonce(start_nonce),
@@ -409,6 +446,7 @@ module tb_zcu102_fullchain #(
         .hp_ar_transactions(hp_ar_transactions),
         .hp_r_beats(hp_r_beats),
         .hp_response_errors(hp_response_errors),
+        .m_axi_tf_araddr(tfp_araddr), .m_axi_tf_arlen(tfp_arlen), .m_axi_tf_arsize(tfp_arsize), .m_axi_tf_arburst(tfp_arburst), .m_axi_tf_arvalid(tfp_arvalid), .m_axi_tf_arready(tfp_arready), .m_axi_tf_rdata(tfp_rdata), .m_axi_tf_rresp(tfp_rresp), .m_axi_tf_rvalid(tfp_rvalid), .m_axi_tf_rlast(tfp_rlast), .m_axi_tf_rready(tfp_rready),
         .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen),
         .m_axi_arsize(m_axi_arsize), .m_axi_arburst(m_axi_arburst),
         .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
@@ -2208,12 +2246,12 @@ module tb_zcu102_fullchain #(
             if(dut.u_fullchain.u_transformer_core.attention_done)
                 $display("ZCU102_ATTENTION_PHASE program=%0d elapsed=%0d ktv_cycles=%0d qctx_cycles=%0d ktv_issues=%0d qctx_issues=%0d slot_wait_cycles=%0d",
                     dut.u_fullchain.u_transformer_core.current_program_index,
-                    dut.u_fullchain.u_transformer_core.u_attention_core.run_cycles,
-                    dut.u_fullchain.u_transformer_core.u_attention_core.ktv_cycles,
-                    dut.u_fullchain.u_transformer_core.u_attention_core.qctx_cycles,
-                    dut.u_fullchain.u_transformer_core.u_attention_core.ktv_issues,
-                    dut.u_fullchain.u_transformer_core.u_attention_core.qctx_issues,
-                    dut.u_fullchain.u_transformer_core.u_attention_core.slot_wait_cycles);
+                    dut.u_fullchain.u_transformer_core.u_sat_attention.run_cycles,
+                    64'd0,
+                    64'd0,
+                    64'd0,
+                    64'd0,
+                    64'd0);
             if(result_valid&&result_ready)begin
                 $display("ZCU102_RESULT_WINDOW image=%0d result_cycle=%0d interval=%0d cumulative_physical_bytes=%0d private_busy_elapsed=%0d private_group_requests=%0d private_req_bp=%0d private_result_bp=%0d",
                     result_image_index,total_cycles,total_cycles-probe_last_result,

@@ -39,9 +39,9 @@ module simulation_top;
     tb_zcu102_fullchain tb();
 
     initial begin
-        #1;
-        if (tb.dut.winograd_layer_enable !== 6'd31 ||
-            tb.dut.u_fullchain.winograd_layer_enable !== 6'd31 ||
+        #50;
+        if (tb.dut.winograd_layer_enable !== tb.tb_wino_mask ||
+            tb.dut.u_fullchain.winograd_layer_enable !== tb.tb_wino_mask ||
             tb.dut.u_fullchain.u_transformer_core.winograd_layer_enable !== 1'b0 ||
             tb.dut.STATIC_SHARED_ARRAY != 1 ||
             tb.dut.ATTENTION_LANES != 8 ||

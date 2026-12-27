@@ -5,7 +5,7 @@ set repo_root   [file normalize [file join $flow_dir ../../..]]
 set ::env(SPK_REPO_ROOT) $repo_root
 if {![info exists ::env(SPK_TF_BRAM_ROWS)]} { set ::env(SPK_TF_BRAM_ROWS) 1 }
 set round_tag   [expr {[info exists ::env(SPK_ROUND_TAG)]   ? $::env(SPK_ROUND_TAG)   : "zcu102_300mhz"}]
-set build_id    [expr {[info exists ::env(SPK_BUILD_ID)]    ? $::env(SPK_BUILD_ID)    : "0x26122201"}]
+set build_id    [expr {[info exists ::env(SPK_BUILD_ID)]    ? $::env(SPK_BUILD_ID)    : "0x26122611"}]
 set max_threads [expr {[info exists ::env(SPK_MAX_THREADS)] ? int($::env(SPK_MAX_THREADS)) : 8}]
 set impl_thr    [expr {[info exists ::env(SPK_IMPL_THREADS)] ? int($::env(SPK_IMPL_THREADS)) : 4}]
 set output      [expr {[info exists ::env(SPK_BUILD_DIR)]   ? $::env(SPK_BUILD_DIR)   : "$repo_root/local_builds/$round_tag"}]

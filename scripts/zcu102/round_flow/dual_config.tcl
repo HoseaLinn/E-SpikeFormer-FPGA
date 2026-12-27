@@ -1,3 +1,4 @@
+source "[file dirname [file normalize [info script]]]/hp1_tf_port.tcl"
 set core [get_bd_cells core]
 foreach {k v} [list BUILD_ID $build_id ATTENTION_LANES 8 STATIC_SHARED_ARRAY 1 \
     ENABLE_PAIRED_CONV_BORROW 0 ENABLE_DEDICATED_CONV_REPLAY 0 \

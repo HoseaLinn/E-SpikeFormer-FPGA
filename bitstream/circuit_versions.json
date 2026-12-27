@@ -3,10 +3,15 @@
   "versions": {
     "zcu102_300mhz": {
       "bitstream": "bitstream/spikformer_zcu102_300mhz.bit",
-      "build_id": "0x26122201",
+      "xsa": "bitstream/spikformer_zcu102_300mhz.xsa",
+      "hwh": "bitstream/spikformer_zcu102_300mhz.hwh",
+      "build_id": "0x26122611",
       "clock_mhz": 300.0,
       "transport": "eth",
-      "description": "ZCU102 300.000 MHz Decoupled Dual-Engine (1,346 DSP, 1GbE Ring & SD, WNS=+0.007ns)"
+      "sha256": "76c628d0793cd79fa3b4c650431b40fe8d0629ff6e0ed86e943a3f8f0eeff59f",
+      "xsa_sha256": "58b593717ebfcf92ff6e27bc54d1f3eff96bbf2aec64c427528bc01e316cc0d3",
+      "hwh_sha256": "007591c3d6a818728565aab5a34e791224223b9be199e06a14089353a7656f51",
+      "description": "ZCU102 300.000 MHz Dual-HP Decoupled Dual-Engine (1,442 DSP, 352.97 FPS / 1,349.44 GOPS, 144.01 GOPS/W, WNS=+0.062 ns)"
     }
   }
 }

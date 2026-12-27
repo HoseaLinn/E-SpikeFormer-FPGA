@@ -8,7 +8,7 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
  set full {zcu102_system_i/core/inst/u_top/u_pipeline/u_fullchain}
  set private "${full}/u_transformer_core/u_weighted_layer/g_private_linear.u_endpoint/g_quad.parallel_endpoint/"
  set shared "${full}/g_shared_compute.u_shared_compute_fabric/u_shared_staged_buffer/g_bitplane_stage.u_decoder/g_ring.decoder/"
- # Decoupled 1,346-DSP architecture: 2x252 hybrid Transformer DSPs + 4x186 Conv DSPs (+ 84 Stem + 14 aux)
+ # Decoupled 1,442-DSP architecture: 2x252 hybrid Transformer DSPs + 4x186 Conv DSPs (+ 86 Stem + 96 FOUR12 attn + 12 aux)
  set hybrid 1
  set assist 1
  set lane_dsps 252

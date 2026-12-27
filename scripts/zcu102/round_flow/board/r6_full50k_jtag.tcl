@@ -303,6 +303,7 @@ proc run_main {argv} {
         }
     }
     psu_ps_pl_isolation_removal
+    catch {psu_afi_config}
     psu_ps_pl_reset_config
     after 300
     if {[rd_u32 0xFF5E00C0] != wide(0x01010F00)} {

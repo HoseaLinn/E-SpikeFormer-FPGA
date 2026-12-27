@@ -177,6 +177,7 @@ module v5_p24_transformer_supervisor #(
     output logic attention_out_ready,
     input  logic [POS_W-1:0] attention_out_position,
     input  logic [CHANNEL_W-1:0] attention_out_output_base,
+    input  logic [4:0] attention_out_tile,
     input  logic [PE_COUNT-1:0] attention_out_pe_mask,
     input  logic [PE_COUNT*3-1:0] attention_out_spike,
     input  logic [63:0] attention_legacy_ddr_requests,
@@ -758,15 +759,15 @@ module v5_p24_transformer_supervisor #(
              weighted_expected_output_base_q) &&
             (weighted_batch_pe_mask == weighted_expected_mask);
 
-        if (attention_expected_tile_q == attention_last_tile_q)
+        if ({1'b0, attention_out_tile} == attention_last_tile_q)
             attention_expected_mask =
                 low_lane_mask(attention_tail_count_q);
         else
             attention_expected_mask = {PE_COUNT{1'b1}};
         attention_batch_metadata_ok =
-            (attention_out_position == attention_expected_position_q) &&
-            (attention_out_output_base ==
-             attention_expected_output_base_q) &&
+            (attention_out_position < POS_W'(POSITIONS)) &&
+            ({1'b0, attention_out_tile} <= attention_last_tile_q) &&
+            (attention_out_output_base == tile_output_base({1'b0, attention_out_tile})) &&
             (attention_out_pe_mask == attention_expected_mask);
 
         gap_out_metadata_ok =
@@ -832,7 +833,7 @@ module v5_p24_transformer_supervisor #(
             activation_preload_wr_valid = attention_out_valid;
             activation_preload_wr_position = attention_out_position;
             activation_preload_wr_tile =
-                TILE_W'(attention_expected_tile_q);
+                TILE_W'(attention_out_tile);
             activation_preload_wr_valid_lanes =
                 (attention_out_pe_mask == {PE_COUNT{1'b1}}) ?
                 5'd24 : 5'd8;

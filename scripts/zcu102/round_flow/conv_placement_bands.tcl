@@ -1,32 +1,5 @@
-# Optional placement seeding for the four Conv DSP clusters and local BRAM banks.
-# Mode 3 anchors DSP sites from the seed map; no routes are fixed.
+# Seed the four Conv groups (744 DSP48E2) for placement.
 proc spk_seed_conv_bands {} {
-    if {[info exists ::env(SPK_ANCHOR_MMCM)]} {
-        set mm [get_cells -hierarchical -filter {REF_NAME == MMCME4_ADV}]
-        if {[llength $mm] != 1} {error "Expected one MMCM"}
-        set_property LOC MMCM_X0Y0 $mm
-        puts "SPK_MMCM_ANCHOR MMCM_X0Y0 for $mm"
-    }
-    set seed [expr {[info exists ::env(SPK_SEED_ALT)] ? "seed_b" : "seed_a"}]
-    if {[info exists ::env(SPK_TF_ANCHOR)]} {
-        set fp [open [file join [file dirname [info script]] tf_sites_${seed}.tsv] r]
-        set map [dict create]
-        while {[gets $fp line] >= 0} {
-            lassign [split $line "\t"] key site
-            dict set map $key $site
-        }
-        close $fp
-        set count 0
-        foreach c [get_cells -hierarchical -filter {REF_NAME == DSP48E2}] {
-            set n [get_property NAME $c]
-            if {![dict exists $map $n]} {continue}
-            set_property LOC [dict get $map $n] $c
-            incr count
-        }
-        if {$count != 480} {error "Incomplete TF site map $count"}
-        puts "SPK_TF_ANCHOR count=$count"
-    }
-    # Keep the 54 Cluster-3 weight RAMB18 banks close to their consumer DSPs.
     if {[info exists ::env(SPK_LOCAL_G3_RAM)] && $::env(SPK_LOCAL_G3_RAM)} {
         set rows {}
         foreach c [get_cells -hier -filter {REF_NAME == RAMB18E2}] {
@@ -41,16 +14,6 @@ proc spk_seed_conv_bands {} {
         add_cells_to_pblock $localram $rows
         puts "G3_WEIGHT_LOCALITY [llength $rows] RAMB18 in X6..10 Y104..167"
     }
-    # Keep the 26 right-tile RAMs out of the saturated upper-left BRAM window.
-    if {[info exists ::env(SPK_LOCAL_RIGHT_CACHE)] && $::env(SPK_LOCAL_RIGHT_CACHE)} {
-        set rows [get_cells -hier -filter {(REF_NAME == RAMB36E2 || REF_NAME == RAMB18E2) && NAME =~ */u_activation_provider/u_right_cache/*}]
-        if {[llength $rows] != 26} {error "Expected 26 right cache RAMs, found [llength $rows]"}
-        set cacheblock [create_pblock conv_tile_cache]
-        resize_pblock $cacheblock -add {RAMB36_X0Y36:RAMB36_X6Y63 RAMB18_X0Y72:RAMB18_X6Y127}
-        set_property IS_SOFT false $cacheblock
-        add_cells_to_pblock $cacheblock $rows
-        puts "CONV_TILE_CACHE [llength $rows] BRAM X0..6 Y36..63"
-    }
     set groups [dict create]
     foreach c [get_cells -hierarchical -filter {REF_NAME == DSP48E2}] {
         set n [get_property NAME $c]
@@ -59,7 +22,7 @@ proc spk_seed_conv_bands {} {
         }
     }
     if {$::env(SPK_CONV_BANDS)==3} {
-        set fp [open [file join [file dirname [info script]] conv_sites_${seed}.tsv] r]
+        set fp [open [file join [file dirname [info script]] conv_sites_seed.tsv] r]
         set map [dict create]
         while {[gets $fp line] >= 0} {
             lassign [split $line "\t"] key site
@@ -75,7 +38,7 @@ proc spk_seed_conv_bands {} {
             }
         }
         if {$count != 744} {error "Incomplete Conv site map $count"}
-        puts "SPK_CONV_ANCHOR count=$count"
+        puts "CONV_DSP_ANCHOR count=$count"
         return
     }
     foreach {g extent} {
@@ -102,7 +65,7 @@ proc spk_seed_conv_bands {} {
         resize_pblock $block -add $extent
         set_property IS_SOFT [expr {$::env(SPK_CONV_BANDS) != 4}] $block
         add_cells_to_pblock $block $cells
-        puts "SPK_CONV_SEED group=$g count=[llength $cells] band=$extent soft=[get_property IS_SOFT $block]"
+        puts "CONV_DSP_SEED group=$g count=[llength $cells] band=$extent soft=[get_property IS_SOFT $block]"
     }
 }
 spk_seed_conv_bands

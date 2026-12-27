@@ -4,15 +4,16 @@ module simulation_top;
     tb_zcu102_fullchain tb();
 
     initial begin
-        #1;
-        if (tb.dut.winograd_layer_enable !== 6'd31 ||
-            tb.dut.u_fullchain.winograd_layer_enable !== 6'd31 ||
+        #50;
+        if (tb.dut.winograd_layer_enable !== tb.tb_wino_mask ||
+            tb.dut.u_fullchain.winograd_layer_enable !== tb.tb_wino_mask ||
             tb.dut.u_fullchain.u_transformer_core.winograd_layer_enable !== 1'b0 ||
             tb.dut.ENABLE_INTER_IMAGE_PIPELINE != 1 ||
             tb.dut.STATIC_SHARED_ARRAY != 1 ||
             tb.dut.ENABLE_WINOGRAD_F23 != 1 ||
             tb.dut.ATTENTION_LANES != 8 ||
             tb.dut.ENABLE_FULL_NATIVE_CONV_PRODUCT != 1) begin
+            $display("LAYER_ENABLE dut=%b fullchain=%b tf=%b tb=%b",tb.dut.winograd_layer_enable,tb.dut.u_fullchain.winograd_layer_enable,tb.dut.u_fullchain.u_transformer_core.winograd_layer_enable,tb.tb_wino_mask);
             $display("ABLATION_PROFILE_ERROR inter=%0d static=%0d wino=%0d mask=%0d attn=%0d full_native=%0d",
                 tb.dut.ENABLE_INTER_IMAGE_PIPELINE,
                 tb.dut.STATIC_SHARED_ARRAY,
@@ -64,16 +65,16 @@ module simulation_top;
     `define CV tb.dut.u_fullchain.g_shared_compute.u_shared_compute_fabric.u_shared_operator
     `define TF tb.dut.u_fullchain.u_transformer_core.u_weighted_layer.g_private_linear.u_endpoint.g_quad.parallel_endpoint
     wire cv_accept = `CV.cluster_in_valid;
-    wire cv_issue = cv_accept && !`CV.defer_issue_q;
+    wire cv_issue = cv_accept && !1'b0;
     wire pair_issue = cv_issue && `CV.pair_issue_q;
     wire [1:0] tf_issue = { `TF.spatial_lane[1].arithmetic.in_valid,
                             `TF.spatial_lane[0].arithmetic.in_valid };
-    wire [7:0] att_issue = tb.dut.u_fullchain.u_transformer_core.u_attention_core.reduce_in_valid;
+    wire [7:0] att_issue = {4'd0, tb.dut.u_fullchain.u_transformer_core.u_sat_attention.lane_busy};
     wire stem_issue = tb.dut.u_fullchain.u_conv_core.g_stem_tap4.u_stem.u_tap4_datapath.accept_group;
     wire [9:0] cv_now = cv_issue ? 10'(32*$countones(`CV.weight_replay_rsp_pe_mask)) : 0;
     wire [9:0] tf_now = 10'(384*$countones(tf_issue));
     wire [7:0] att_now = 8'(32*$countones((att_issue | (att_issue >> 1)) & 8'h55));
-    wire saved_now = cv_accept && `CV.defer_issue_q;
+    wire saved_now = cv_accept && 1'b0;
     wire f23_now = cv_accept && `CV.winograd_2d_q;
     wire single_now = cv_issue && `CV.winograd_2d_q && !pair_issue;
     // Separate dense dual-position issue from paired F23. These counters
@@ -119,7 +120,7 @@ module simulation_top;
     wire dw0 = `TF.spatial_lane[0].arithmetic.dw_issue;
     wire dw1 = `TF.spatial_lane[1].arithmetic.dw_issue;
     wire shared_att = `TF.att_share_valid;
-    wire cache_pair = pair_issue && `CV.replay_pairs;
+    wire cache_pair = pair_issue && `CV.winograd_2d_q;
     longint unsigned dw_rows, att_rows, cache_rows;
     always @(posedge tb.clk) begin
         if (tb.rst_n && !tb.clear && (dw0!==dw1 || (dw0 && |tf_issue)))

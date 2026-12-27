@@ -245,7 +245,9 @@ module v5_p24_phase_local_dual_ingress_elastic2 #(
     // payloads whose chunk-local tokens span a large region.  Replicas sample
     // the same owner token on the same edge, so latency and protocol semantics
     // are unchanged; each replica drives only a bounded group of chunks.
-    parameter integer OWNER_DISTRIBUTION_REPLICAS = 1
+    parameter integer OWNER_DISTRIBUTION_REPLICAS = 1,
+    // 0: two dynamic clients, 1: client 0 only, 2: client 1 only. Same latency and credit timing.
+    parameter integer STATIC_SINGLE_CLIENT = 0
 )(
     input  logic clk,
     input  logic rst_n,
@@ -299,7 +301,8 @@ module v5_p24_phase_local_dual_ingress_elastic2 #(
     logic push;
     logic pop;
 
-    for (genvar owner_region = 0; owner_region < OWNER_REGIONS;
+    localparam integer EFF_OWNER_REGIONS = (STATIC_SINGLE_CLIENT != 0) ? 1 : OWNER_REGIONS;
+    for (genvar owner_region = 0; owner_region < EFF_OWNER_REGIONS;
          owner_region = owner_region + 1) begin : g_distribution_owner_token
         (* keep_hierarchy = "yes", dont_touch = "yes" *)
         v5_p24_phase_owner_token u_distribution_owner_token (
@@ -331,6 +334,7 @@ module v5_p24_phase_local_dual_ingress_elastic2 #(
          owner_chunk = owner_chunk + 1) begin : g_payload_owner_token
         localparam integer OWNER_REGION =
             owner_chunk / OWNER_CHUNKS_PER_REGION;
+        if (STATIC_SINGLE_CLIENT == 0) begin : g_dynamic_owner
         (* keep_hierarchy = "yes", dont_touch = "yes" *)
         v5_p24_phase_owner_token u_payload_owner_token (
             .clk(clk),
@@ -342,6 +346,10 @@ module v5_p24_phase_local_dual_ingress_elastic2 #(
             .local_owner_valid(payload_owner_valid_q[owner_chunk]),
             .local_owner_id(payload_owner_id_q[owner_chunk])
         );
+        end else begin : g_static_owner
+            assign payload_owner_valid_q[owner_chunk] = 1'b1;
+            assign payload_owner_id_q[owner_chunk] = (STATIC_SINGLE_CLIENT == 2);
+        end
 
         localparam integer CHUNK_LO = owner_chunk * OWNER_CHUNK_W;
         localparam integer CHUNK_W =
@@ -448,6 +456,7 @@ endmodule
 // responses remain live so release cannot deadlock the drain.
 module v5_p24_shared_replay_compute_fabric #(
     parameter integer CLIENT1_ONLY = 0,
+    parameter integer CLIENT0_ONLY = 0,
     parameter integer USE_ALL_ACTIVE_BRAM = 0,
     // Geometry stays 48 groups so the verified native48 storage is retained.
     // Only the arithmetic alternative unused by the direct TF program is cut.
@@ -466,7 +475,7 @@ module v5_p24_shared_replay_compute_fabric #(
     parameter integer MAX_GROUPS = 72,
     parameter integer MAX_OUTPUTS = 1000,
     parameter integer TILE_TAG_W = 16,
-    parameter integer RESULT_FIFO_DEPTH = 12,
+    parameter integer RESULT_FIFO_DEPTH = 32,
     parameter integer BROADCAST_GROUP_SIZE = 4,
     parameter integer DW_TAPS_PER_PE = 2,
     parameter integer ENABLE_FULL_NATIVE_PRODUCT = 0,
@@ -534,6 +543,7 @@ module v5_p24_shared_replay_compute_fabric #(
     input  logic c0_cfg_depthwise,
     input  tri0  c0_cfg_dual_position,
     input logic c0_cfg_winograd_f23,
+    input tri0 [2:0] wino_abl_ctrl,
     input  logic c0_cfg_activation_zero_group_skip,
     input  logic [OUTPUT_W-1:0] c0_cfg_output_base,
     input  logic [TILE_TAG_W-1:0] c0_cfg_tile_tag,
@@ -663,6 +673,11 @@ module v5_p24_shared_replay_compute_fabric #(
     output logic [63:0] source_join_wait_cycles,
     output logic [63:0] result_backpressure_cycles
 );
+    localparam integer CUT_STATIC_CLIENT = (CLIENT1_ONLY != 0) ? 2 : ((CLIENT0_ONLY != 0) ? 1 : 0);
+    // 25-tap build: all spikes travel on dw_spike and the lane mask as 49 fields on the winograd port.
+    localparam bit SHARE_BUS = (DW_TAPS_PER_PE == 25) && (LANES == 32) && (PE_COUNT == 24);
+    localparam integer RSP_SPIKE_W = SHARE_BUS ? 1 : LANES*3, RSP_WINO_W = SHARE_BUS ? 49 : LANES*6, RSP_MASK_W = SHARE_BUS ? 1 : PE_COUNT*LANES;
+    generate if (SHARE_BUS && (CUT_STATIC_CLIENT != 1)) begin : g_bad_share $error("Shared response bus needs CLIENT0_ONLY"); end endgenerate
     typedef enum logic [1:0] {
         OWNER_NONE = 2'd0,
         OWNER_C0   = 2'd1,
@@ -876,12 +891,12 @@ module v5_p24_shared_replay_compute_fabric #(
         logic owner;
         logic [POS_W-1:0] position;
         logic [GROUP_ADDR_W-1:0] group_id;
-        logic [LANES*3-1:0] spike;
-        logic [LANES*6-1:0] winograd_spike;
+        logic [RSP_SPIKE_W-1:0] spike;
+        logic [RSP_WINO_W-1:0] winograd_spike;
         logic [4:0] winograd_component;
         logic [LANES-1:0] lane_valid;
         logic [PE_COUNT*DW_TAPS_PER_PE*3-1:0] dw_spike;
-        logic [PE_COUNT*LANES-1:0] pe_lane_valid;
+        logic [RSP_MASK_W-1:0] pe_lane_valid;
     } activation_rsp_payload_t;
 
     typedef struct packed {
@@ -1116,16 +1131,16 @@ module v5_p24_shared_replay_compute_fabric #(
 
     assign activation_rsp_c0_payload = {
         1'b0, c0_activation_rsp_position, c0_activation_rsp_group,
-        c0_activation_rsp_spike, c0_activation_rsp_winograd_spike,
+        RSP_SPIKE_W'(c0_activation_rsp_spike), RSP_WINO_W'(c0_activation_rsp_winograd_spike),
         c0_activation_rsp_winograd_component, c0_activation_rsp_lane_valid,
-        c0_activation_rsp_dw_spike, c0_activation_rsp_pe_lane_valid
+        c0_activation_rsp_dw_spike, RSP_MASK_W'(c0_activation_rsp_pe_lane_valid)
     };
     assign activation_rsp_c1_payload = {
         1'b1, POS_W'(c1_activation_rsp_position),
-        c1_activation_rsp_group, c1_activation_rsp_spike,
-        c1_activation_rsp_winograd_spike, c1_activation_rsp_winograd_component,
+        c1_activation_rsp_group, RSP_SPIKE_W'(c1_activation_rsp_spike),
+        RSP_WINO_W'(c1_activation_rsp_winograd_spike), c1_activation_rsp_winograd_component,
         c1_activation_rsp_lane_valid, c1_activation_rsp_dw_spike,
-        c1_activation_rsp_pe_lane_valid
+        RSP_MASK_W'(c1_activation_rsp_pe_lane_valid)
     };
     assign c0_activation_rsp_ready = c0_grant &&
                                      activation_rsp_c0_ready_raw &&
@@ -1190,13 +1205,13 @@ module v5_p24_shared_replay_compute_fabric #(
         activation_rsp_cut_m_payload.position;
     assign op_activation_rsp_group =
         activation_rsp_cut_m_payload.group_id;
-    assign op_activation_rsp_spike = activation_rsp_cut_m_payload.spike;
+    assign op_activation_rsp_spike = (LANES*3)'(activation_rsp_cut_m_payload.spike);
     assign op_activation_rsp_lane_valid =
         activation_rsp_cut_m_payload.lane_valid;
     assign op_activation_rsp_dw_spike =
         activation_rsp_cut_m_payload.dw_spike;
     assign op_activation_rsp_pe_lane_valid =
-        activation_rsp_cut_m_payload.pe_lane_valid;
+        (PE_COUNT*LANES)'(activation_rsp_cut_m_payload.pe_lane_valid);
 
     assign result_cut_s_valid = op_result_valid;
     assign result_cut_s_payload = {
@@ -1215,7 +1230,8 @@ module v5_p24_shared_replay_compute_fabric #(
     (* keep_hierarchy = "yes" *)
     v5_p24_phase_local_dual_ingress_elastic2 #(
         .PAYLOAD_W($bits(stage_begin_payload_t)),
-        .OWNER_CHUNK_W(64)
+        .OWNER_CHUNK_W(64),
+        .STATIC_SINGLE_CLIENT(CUT_STATIC_CLIENT)
     ) u_stage_begin_cut (
         .clk(clk),
         .rst_n(rst_n),
@@ -1239,7 +1255,8 @@ module v5_p24_shared_replay_compute_fabric #(
     (* keep_hierarchy = "yes" *)
     v5_p24_phase_local_dual_ingress_elastic2 #(
         .PAYLOAD_W($bits(stage_beat_payload_t)),
-        .OWNER_CHUNK_W(16)
+        .OWNER_CHUNK_W(16),
+        .STATIC_SINGLE_CLIENT(CUT_STATIC_CLIENT)
     ) u_stage_weight_cut (
         .clk(clk),
         .rst_n(rst_n),
@@ -1265,7 +1282,8 @@ module v5_p24_shared_replay_compute_fabric #(
     (* keep_hierarchy = "yes" *)
     v5_p24_phase_local_dual_ingress_elastic2 #(
         .PAYLOAD_W($bits(stage_beat_payload_t)),
-        .OWNER_CHUNK_W(16)
+        .OWNER_CHUNK_W(16),
+        .STATIC_SINGLE_CLIENT(CUT_STATIC_CLIENT)
     ) u_stage_bias_cut (
         .clk(clk),
         .rst_n(rst_n),
@@ -1329,7 +1347,8 @@ module v5_p24_shared_replay_compute_fabric #(
     v5_p24_phase_local_dual_ingress_elastic2 #(
         .PAYLOAD_W($bits(activation_rsp_payload_t)),
         .OWNER_CHUNK_W(32),
-        .OWNER_DISTRIBUTION_REPLICAS(4)
+        .OWNER_DISTRIBUTION_REPLICAS(4),
+        .STATIC_SINGLE_CLIENT(CUT_STATIC_CLIENT)
     ) u_activation_response_cut (
         .clk(clk),
         .rst_n(rst_n),
@@ -1473,7 +1492,7 @@ module v5_p24_shared_replay_compute_fabric #(
 `ifdef V5_SIM_ASSERTS
     always_ff @(posedge clk)
         if (rst_n && (cut_resource_clear !== (clear || cut_cleanup_q)))
-            $fatal(1, "R16P_CUT_CLEAR_MISMATCH");
+            $fatal(1, "CUT_CLEAR_MISMATCH");
 `endif
     // Only the sticky fault register fans into every physical cut.  The
     // first visible fault cycle is still stopped at each client-local ingress
@@ -2384,6 +2403,7 @@ module v5_p24_shared_replay_compute_fabric #(
         .cfg_depthwise(op_cfg_depthwise),
         .cfg_dual_position(start_cmd_payload_q.dual_position),
         .cfg_winograd_f23(start_cmd_payload_q.winograd_f23),
+        .wino_abl_ctrl(wino_abl_ctrl),
         .cfg_activation_zero_group_skip(
             op_cfg_activation_zero_group_skip),
         .cfg_op05_p24p8_e32(op_cfg_op05_p24p8_e32),
@@ -2403,7 +2423,7 @@ module v5_p24_shared_replay_compute_fabric #(
         .activation_rsp_position(op_activation_rsp_position),
         .activation_rsp_group(op_activation_rsp_group),
         .activation_rsp_spike(op_activation_rsp_spike),
-        .activation_rsp_winograd_spike(activation_rsp_cut_m_payload.winograd_spike),
+        .activation_rsp_winograd_spike((LANES*6)'(activation_rsp_cut_m_payload.winograd_spike)),
         .activation_rsp_winograd_component(activation_rsp_cut_m_payload.winograd_component),
         .activation_rsp_lane_valid(op_activation_rsp_lane_valid),
         .activation_rsp_dw_spike(op_activation_rsp_dw_spike),

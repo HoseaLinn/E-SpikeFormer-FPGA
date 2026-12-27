@@ -755,7 +755,7 @@ module v8_zcu102_local_weight_row(
     input logic [319:0] write_data,
     output logic [319:0] read_data
 );
-    // R9h: the 64x320 resident row moves from 368 RAMD64E LUTRAMs to a
+    // The 64x320 resident row moves from 368 RAMD64E LUTRAMs to a
     // shallow RAMB36x4 + RAMB18 SDP stripe.  The BRAM read latch replaces
     // read_address1_q and DOB_REG replaces the old fabric read_data register,
     // so the response-to-weight latency is unchanged.  The latch is enabled

@@ -58,7 +58,7 @@ def log(status_log: Path, msg: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="End-to-end Vivado 2025.1 300.000 MHz RTL-to-bitstream sign-off workflow")
     ap.add_argument("--round-tag", default="zcu102_300mhz")
-    ap.add_argument("--build-id", default="0x26122201")
+    ap.add_argument("--build-id", default="0x26122611")
     ap.add_argument("--build-only", action="store_true", help="Stop after generating signed-off .bit without JTAG board deployment")
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--board-out", type=Path, default=None)

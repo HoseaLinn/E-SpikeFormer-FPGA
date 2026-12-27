@@ -52,7 +52,7 @@ module v5_p24_production_bd_wrapper #(
     parameter integer ENABLE_R8_ZERO_HOLD = 1
 ) (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 clk CLK" *)
-    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi:m_axi, ASSOCIATED_RESET rst_n" *)
+    (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi:m_axi:m_axi_tf, ASSOCIATED_RESET rst_n" *)
     input  wire         clk,
     (* X_INTERFACE_INFO = "xilinx.com:signal:reset:1.0 rst_n RST" *)
     (* X_INTERFACE_PARAMETER = "POLARITY ACTIVE_LOW" *)
@@ -75,6 +75,27 @@ module v5_p24_production_bd_wrapper #(
     output wire [1:0]   s_axi_rresp,
     output wire         s_axi_rvalid,
     input  wire         s_axi_rready,
+
+    (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axi_tf, READ_WRITE_MODE READ_ONLY, NUM_READ_OUTSTANDING 8" *)
+    output wire [31:0]m_axi_tf_araddr,
+    output wire [5:0]m_axi_tf_arid,
+    output wire [7:0]m_axi_tf_arlen,
+    output wire [2:0]m_axi_tf_arsize,
+    output wire [1:0]m_axi_tf_arburst,
+    output wire m_axi_tf_arlock,
+    output wire [3:0]m_axi_tf_arcache,
+    output wire [2:0]m_axi_tf_arprot,
+    output wire [3:0]m_axi_tf_arqos,
+    output wire [3:0]m_axi_tf_arregion,
+    output wire m_axi_tf_aruser,
+    output wire m_axi_tf_arvalid,
+    input  wire m_axi_tf_arready,
+    input  wire [5:0]m_axi_tf_rid,
+    input  wire [63:0]m_axi_tf_rdata,
+    input  wire [1:0]m_axi_tf_rresp,
+    input  wire m_axi_tf_rvalid,
+    input  wire m_axi_tf_rlast,
+    output wire m_axi_tf_rready,
 
     (* X_INTERFACE_PARAMETER = "XIL_INTERFACENAME m_axi, NUM_READ_OUTSTANDING 8, NUM_WRITE_OUTSTANDING 1" *)
     output wire [31:0]  m_axi_araddr,
@@ -215,6 +236,7 @@ module v5_p24_production_bd_wrapper #(
         .s_axi_arready(s_axi_arready), .s_axi_rdata(s_axi_rdata),
         .s_axi_rresp(s_axi_rresp), .s_axi_rvalid(s_axi_rvalid),
         .s_axi_rready(s_axi_rready),
+        .m_axi_tf_araddr(m_axi_tf_araddr), .m_axi_tf_arlen(m_axi_tf_arlen), .m_axi_tf_arsize(m_axi_tf_arsize), .m_axi_tf_arburst(m_axi_tf_arburst), .m_axi_tf_arvalid(m_axi_tf_arvalid), .m_axi_tf_arready(m_axi_tf_arready), .m_axi_tf_rdata(m_axi_tf_rdata), .m_axi_tf_rresp(m_axi_tf_rresp), .m_axi_tf_rvalid(m_axi_tf_rvalid), .m_axi_tf_rlast(m_axi_tf_rlast), .m_axi_tf_rready(m_axi_tf_rready),
         .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen),
         .m_axi_arsize(m_axi_arsize), .m_axi_arburst(m_axi_arburst),
         .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
@@ -231,6 +253,8 @@ module v5_p24_production_bd_wrapper #(
     );
 
     assign m_axi_arid = 6'b0;
+    assign m_axi_tf_arid = 6'b0; assign m_axi_tf_aruser = 1'b0; assign m_axi_tf_arlock = 1'b0; assign m_axi_tf_arprot = 3'b000;
+    assign m_axi_tf_arqos = 4'h0; assign m_axi_tf_arregion = 4'h0; assign m_axi_tf_arcache = DDR_READ_MODIFIABLE ? 4'b0010 : 4'b0000;
     assign m_axi_aruser = 1'b0;
     assign m_axi_awid = 6'b0;
     assign m_axi_awuser = 1'b0;
@@ -255,5 +279,5 @@ module v5_p24_production_bd_wrapper #(
             $fatal(1, "ZCU102 write response ID does not match fixed request ID zero");
     end
 `endif
-    wire unused_axi_ids = ^{m_axi_rid, m_axi_bid};
+    wire unused_axi_ids = ^{m_axi_rid, m_axi_bid, m_axi_tf_rid};
 endmodule

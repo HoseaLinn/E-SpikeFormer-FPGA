@@ -153,6 +153,7 @@ module v5_p24_production_pipeline #(
     input  logic stream_ring_mode = 1'b0,
     input  logic [31:0] stream_write_seq = 32'd0,
     input  tri1 [5:0] winograd_layer_enable,
+    input  tri0 [3:0] wino_abl_ctrl,    // [2:0] convolution ablation, [3] Transformer weights on the shared port
     input  tri1 tf_support_full_positions,
     input  logic [15:0] campaign_image_count,
     input  logic [63:0] image_stride,
@@ -277,7 +278,20 @@ module v5_p24_production_pipeline #(
     input  logic [1:0] m_axi_rresp,
     input  logic m_axi_rvalid,
     input  logic m_axi_rlast,
-    output logic m_axi_rready
+    output logic m_axi_rready,
+
+    // Second read port (HP1): Transformer weights
+    output logic [AXI_ADDR_W-1:0] m_axi_tf_araddr,
+    output logic [7:0] m_axi_tf_arlen,
+    output logic [2:0] m_axi_tf_arsize,
+    output logic [1:0] m_axi_tf_arburst,
+    output logic m_axi_tf_arvalid,
+    input  logic m_axi_tf_arready,
+    input  logic [63:0] m_axi_tf_rdata,
+    input  logic [1:0] m_axi_tf_rresp,
+    input  logic m_axi_tf_rvalid,
+    input  logic m_axi_tf_rlast,
+    output logic m_axi_tf_rready
 );
     typedef enum logic [3:0] {
         P_IDLE                       = 4'd0,
@@ -748,6 +762,12 @@ module v5_p24_production_pipeline #(
     logic level1_transaction_outstanding;
     logic level1_fault;
     logic level1_clear_ready;
+    wire tf_shared_port = wino_abl_ctrl[3];            // latched per batch by the AXI-Lite shell
+    logic sh_tf_arready, sh_tf_rlast, sh_tf_rvalid, sh_clear_ready, sh_fault;
+    logic [63:0] sh_tf_rdata; logic [1:0] sh_tf_rresp;
+    logic own_tf_arready, own_tf_rlast, own_tf_rvalid, own_clear_ready, own_fault, own_issue_pending, own_outstanding;
+    logic [63:0] own_tf_rdata; logic [1:0] own_tf_rresp;
+    wire tf_port_busy = own_issue_pending || own_outstanding || m_axi_tf_arvalid || m_axi_tf_rvalid;
     logic [63:0] level1_owner_switches;
     logic [63:0] level1_owner_wait_cycles;
     logic [63:0] level1_ar_transactions;
@@ -1056,7 +1076,7 @@ module v5_p24_production_pipeline #(
         !core_busy && !preloader_rd_outstanding &&
         !level0_owner_compact &&
         !preloader_rd_cmd_valid && !stem_axi_arvalid && !conv_axi_arvalid &&
-        !transformer_axi_arvalid && !m_axi_arvalid && !m_axi_rvalid;
+        !transformer_axi_arvalid && !m_axi_arvalid && !m_axi_rvalid && !tf_port_busy;
     wire batch_result_quiescent_no_l0_req = batch_result_quiescent_local &&
         !level0_transaction_outstanding &&
         !level1_arb_issue_pending && !level1_arb_transaction_outstanding;
@@ -1446,7 +1466,7 @@ module v5_p24_production_pipeline #(
         (batch_command_context == prestart_cert_context_q) &&
         (batch_command_tag == prestart_cert_front_tag_q);
     wire static_tf_only_quiescent = !preloader_busy && !core_busy &&
-        !preloader_rd_outstanding && !transformer_axi_arvalid &&
+        !preloader_rd_outstanding && !transformer_axi_arvalid && !tf_port_busy &&
         !(level1_arb_transaction_outstanding && !level1_arb_transaction_owner_loader) &&
         !(level1_arb_issue_pending && !level1_arb_issue_owner_loader);
     assign batch_adopt_prestarted_ready =
@@ -1671,7 +1691,7 @@ module v5_p24_production_pipeline #(
         !preloader_busy && !conv_service_busy && !core_busy &&
         !preloader_rd_outstanding && !level0_transaction_outstanding &&
         !level1_transaction_outstanding && !stem_axi_arvalid &&
-        !conv_axi_arvalid && !transformer_axi_arvalid && !m_axi_rvalid;
+        !conv_axi_arvalid && !transformer_axi_arvalid && !m_axi_rvalid && !tf_port_busy;
 
     // A Conv tile is accepted only while both physical owner levels expose
     // the Conv service.  Its weight and bias streams remain connected while
@@ -2218,10 +2238,10 @@ module v5_p24_production_pipeline #(
         (top5_captured_q || core_top5_fire);
     wire pp_fc_run_done = batch_mode_q ? core_done_fire : pp_fc_run_legacy_done;
     wire pp_tf_rel_done = ((STATIC_SHARED_ARRAY != 0) && core_conv_prestart_pending) ?
-        (!transformer_axi_arvalid &&
+        (!transformer_axi_arvalid && !tf_port_busy &&
          !(level1_arb_transaction_outstanding && !level1_arb_transaction_owner_loader) &&
          !(level1_arb_issue_pending && !level1_arb_issue_owner_loader)) :
-        (!level1_owner_compact && !level1_switch_pending && !level1_transaction_outstanding);
+        (!level1_owner_compact && !level1_switch_pending && !level1_transaction_outstanding && !tf_port_busy);
     wire pp_conv_rel_done = ((STATIC_SHARED_ARRAY != 0) && core_conv_prestart_pending) ? 1'b1 :
         (!level0_owner_compact && !level0_switch_pending && !level0_transaction_outstanding);
     wire pp_result_done = !batch_mode_q && result_valid && result_ready;
@@ -2949,6 +2969,7 @@ module v5_p24_production_pipeline #(
     ) u_fullchain (
         .clk(clk), .rst_n(rst_n), .clear(internal_clear),
         .winograd_layer_enable(winograd_layer_enable),
+        .wino_abl_ctrl(wino_abl_ctrl[2:0]),
         .tf_support_full_positions(tf_support_full_positions),
         .diag_campaign_begin(counter_reset_pending_q),
         .diag_campaign_tick(counter_reset_pending_q || count_total),
@@ -3262,25 +3283,65 @@ module v5_p24_production_pipeline #(
     end
     endgenerate
 
+    // The same proven burst ledger serves the second port with its loader side idle: registered request
+    // skid, ordered-response accounting, clear/drain handshake and fault detection are unchanged.
+    logic own_rvalid, own_rready; logic [66:0] own_rdata;
+    v10_axi_r_slice u_tf_port_r_slice (
+        .clk(clk), .rst_n(rst_n),
+        .s_valid(m_axi_tf_rvalid), .s_ready(m_axi_tf_rready), .s_data({m_axi_tf_rlast, m_axi_tf_rresp, m_axi_tf_rdata}),
+        .m_valid(own_rvalid), .m_ready(own_rready), .m_data(own_rdata));
+    v8_p24_hp0_burst_token_arbiter_proto #(
+        .AXI_ADDR_W(AXI_ADDR_W), .AXI_DATA_W(64), .TAG_W(8),
+        .LOADER_AGE_W(8), .LOADER_AGE_LIMIT(16),
+        .MAX_OUTSTANDING(HP0_MAX_OUTSTANDING_BURSTS)
+    ) u_tf_port_ledger (
+        .clk(clk), .rst_n(rst_n), .clear(internal_clear),
+        .clear_ready(own_clear_ready), .draining(),
+        .weight_araddr(transformer_axi_araddr), .weight_arlen(transformer_axi_arlen),
+        .weight_arsize(transformer_axi_arsize), .weight_arburst(transformer_axi_arburst),
+        .weight_artag(8'hd0),
+        .weight_arvalid(transformer_axi_arvalid && !tf_shared_port), .weight_arready(own_tf_arready),
+        .weight_rdata(own_tf_rdata), .weight_rresp(own_tf_rresp), .weight_rlast(own_tf_rlast),
+        .weight_rvalid(own_tf_rvalid), .weight_rready(transformer_axi_rready && !tf_shared_port),
+        .weight_done_valid(), .weight_done_ready(1'b1), .weight_done_tag(), .weight_done_error(), .weight_done_canceled(),
+        .loader_araddr('0), .loader_arlen(8'd0), .loader_arsize(3'd3), .loader_arburst(2'b01), .loader_artag(8'd0),
+        .loader_arvalid(1'b0), .loader_arready(), .loader_rdata(), .loader_rresp(), .loader_rlast(), .loader_rvalid(),
+        .loader_rready(1'b1), .loader_done_valid(), .loader_done_ready(1'b1), .loader_done_tag(), .loader_done_error(),
+        .loader_done_canceled(),
+        .m_axi_araddr(m_axi_tf_araddr), .m_axi_arlen(m_axi_tf_arlen), .m_axi_arsize(m_axi_tf_arsize),
+        .m_axi_arburst(m_axi_tf_arburst), .m_axi_arvalid(m_axi_tf_arvalid), .m_axi_arready(m_axi_tf_arready),
+        .m_axi_rdata(own_rdata[63:0]), .m_axi_rresp(own_rdata[65:64]), .m_axi_rlast(own_rdata[66]),
+        .m_axi_rvalid(own_rvalid), .m_axi_rready(own_rready),
+        .issue_pending(own_issue_pending), .issue_owner_loader(), .issue_tag(),
+        .transaction_outstanding(own_outstanding), .transaction_owner_loader(), .transaction_tag(),
+        .transaction_beats_remaining(), .loader_age(), .fault(own_fault), .fault_code());
+    assign transformer_axi_arready = tf_shared_port ? sh_tf_arready : own_tf_arready;
+    assign transformer_axi_rvalid  = tf_shared_port ? sh_tf_rvalid  : own_tf_rvalid;
+    assign transformer_axi_rlast   = tf_shared_port ? sh_tf_rlast   : own_tf_rlast;
+    assign transformer_axi_rresp   = tf_shared_port ? sh_tf_rresp   : own_tf_rresp;
+    assign transformer_axi_rdata   = tf_shared_port ? sh_tf_rdata   : own_tf_rdata;
+    assign level1_clear_ready = sh_clear_ready && own_clear_ready;
+    assign level1_fault = sh_fault || own_fault;
+
     v8_p24_hp0_burst_token_arbiter_proto #(
         .AXI_ADDR_W(AXI_ADDR_W), .AXI_DATA_W(64), .TAG_W(8),
         .LOADER_AGE_W(8), .LOADER_AGE_LIMIT(16),
         .MAX_OUTSTANDING(HP0_MAX_OUTSTANDING_BURSTS)
     ) u_level1_compute_owner (
         .clk(clk), .rst_n(rst_n), .clear(internal_clear),
-        .clear_ready(level1_clear_ready), .draining(),
+        .clear_ready(sh_clear_ready), .draining(),
         .weight_araddr(transformer_axi_araddr),
         .weight_arlen(transformer_axi_arlen),
         .weight_arsize(transformer_axi_arsize),
         .weight_arburst(transformer_axi_arburst),
         .weight_artag(8'hc1),
-        .weight_arvalid(transformer_axi_arvalid),
-        .weight_arready(transformer_axi_arready),
-        .weight_rdata(transformer_axi_rdata),
-        .weight_rresp(transformer_axi_rresp),
-        .weight_rlast(transformer_axi_rlast),
-        .weight_rvalid(transformer_axi_rvalid),
-        .weight_rready(transformer_axi_rready),
+        .weight_arvalid(transformer_axi_arvalid && tf_shared_port),
+        .weight_arready(sh_tf_arready),
+        .weight_rdata(sh_tf_rdata),
+        .weight_rresp(sh_tf_rresp),
+        .weight_rlast(sh_tf_rlast),
+        .weight_rvalid(sh_tf_rvalid),
+        .weight_rready(transformer_axi_rready && tf_shared_port),
         .weight_done_valid(level1_arb_weight_done_valid),
         .weight_done_ready(1'b1),
         .weight_done_tag(level1_arb_weight_done_tag),
@@ -3317,7 +3378,7 @@ module v5_p24_production_pipeline #(
         .transaction_tag(level1_arb_transaction_tag),
         .transaction_beats_remaining(level1_arb_beats_remaining),
         .loader_age(level1_arb_loader_age),
-        .fault(level1_fault), .fault_code(level1_arb_fault_code)
+        .fault(sh_fault), .fault_code(level1_arb_fault_code)
     );
 
 `ifdef V5_SIM_ASSERTS
