@@ -2278,12 +2278,15 @@ module v5_p24_shared_replay_compute_fabric #(
     );
 
     logic op_start_ready_raw;
+    // Drives only the falling-edge BUFGCE enable register, so placement can move it freely.
     (* DONT_TOUCH = "TRUE" *) logic c1_op_clk_en_q = 1'b1;
+    // Same value on every clock, for the local logic.
+    (* DONT_TOUCH = "TRUE" *) logic c1_op_local_en_q = 1'b1;
     logic [3:0] c1_op_awake_pipe_q = 4'hF;
     logic [3:0] c1_op_drain_q = 4'hF;
     logic c1_op_pending_clear_q = 1'b0;
     logic c1_op_pending_abort_q = 1'b0;
-    wire c1_op_awake = c1_op_clk_en_q && c1_op_awake_pipe_q[3];
+    wire c1_op_awake = c1_op_local_en_q && c1_op_awake_pipe_q[3];
     // Wake u_shared_operator strictly on pre-start/activate/compute activity
     // rather than passive client grants or staged-buffer DDR refills.
     wire c1_op_active_c = !rst_n || clear || resource_fault_abort_clear ||
@@ -2301,6 +2304,7 @@ module v5_p24_shared_replay_compute_fabric #(
         if (!rst_n) begin
             c1_op_drain_q         <= 4'hF;
             c1_op_clk_en_q        <= 1'b1;
+            c1_op_local_en_q      <= 1'b1;
             c1_op_awake_pipe_q    <= 4'hF;
             c1_op_pending_clear_q <= 1'b0;
             c1_op_pending_abort_q <= 1'b0;
@@ -2308,13 +2312,16 @@ module v5_p24_shared_replay_compute_fabric #(
             if (c1_op_active_c) begin
                 c1_op_drain_q  <= 4'd6;
                 c1_op_clk_en_q <= 1'b1;
+                c1_op_local_en_q <= 1'b1;
             end else if (c1_op_drain_q != 4'd0) begin
                 c1_op_drain_q  <= c1_op_drain_q - 4'd1;
                 c1_op_clk_en_q <= 1'b1;
+                c1_op_local_en_q <= 1'b1;
             end else begin
                 c1_op_clk_en_q <= 1'b0;
+                c1_op_local_en_q <= 1'b0;
             end
-            if (!c1_op_clk_en_q || (!c1_op_active_c && c1_op_drain_q == 4'd0))
+            if (!c1_op_local_en_q || (!c1_op_active_c && c1_op_drain_q == 4'd0))
                 c1_op_awake_pipe_q <= 4'b0000;
             else
                 c1_op_awake_pipe_q <= {c1_op_awake_pipe_q[2:0], 1'b1};

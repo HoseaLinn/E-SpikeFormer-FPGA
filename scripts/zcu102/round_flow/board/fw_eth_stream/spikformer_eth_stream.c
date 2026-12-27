@@ -12,7 +12,7 @@
  *     as Normal Non-Cacheable (NORM_NONCACHE | INNER_SHAREABLE) so incoming UDP
  *     slices copy straight from GEM3 RX buffers into PL's ring slot with zero
  *     intermediate copies and zero per-image DCacheFlush overhead.
- *   - Launches ONE single N = 50,000 continuous cross-image campaign on streaming-enabled
+ *   - Launches ONE single N = 50,000 continuous cross-image campaign on streaming-ring
  *     (REG_STREAM_MAGIC == 0x5354524D "STRM") so images 1..49,998 run with zero
  *     inter-campaign startup/drain bubbles (~239.28 FPS / ~914.81 GOPS live),
  *     while maintaining automatic 16-image ping-pong fallback for legacy bitstreams.
@@ -31,14 +31,14 @@
 #include "spikformer_regs.h"
 
 /* ---- Memory Map ---- */
-#define NONCACHE_DMA_BASE      0x0E000000UL  /* 8 MB: 4 x 2MB MMU blocks (0x0E00_0000 .. 0x0E7F_FFFF) */
-#define NONCACHE_DMA_BYTES     0x00800000UL
+#define NONCACHE_DMA_BASE      0x0E000000UL  /* 2 MB MMU block: 0x0E00_0000 .. 0x0E1F_FFFF (BDs + TX buffers) */
+#define NONCACHE_DMA_BYTES     0x00200000UL
 #define RX_BD_SPACE_ADDR       0x0E000000UL  /* 128 KB (2048 BDs) */
 #define TX_BD_SPACE_ADDR       0x0E020000UL  /* 64 KB  (128 BDs) */
 #define TERM_BD_RX_ADDR        0x0E03F000UL  /* 64 B */
 #define TERM_BD_TX_ADDR        0x0E03F100UL  /* 64 B */
-#define RX_PKT_BUF_BASE        0x0E040000UL  /* 2048 * 2048 = 4 MB */
-#define TX_PKT_BUF_BASE        0x0E440000UL  /*  128 * 2048 = 256 KB */
+#define TX_PKT_BUF_BASE        0x0E040000UL  /* 128 * 2048 = 256 KB (Non-Cacheable) */
+#define RX_PKT_BUF_BASE        0x0E200000UL  /* 2048 * 2048 = 4 MB (0x0E20_0000..0x0E5F_FFFF, Cacheable + batch dc ivac) */
 
 #define RXBD_CNT               2048u
 #define TXBD_CNT               128u
@@ -54,7 +54,22 @@
 #define SPK_CYCLES_DDR_ADDR    0x0F100000UL
 #define SPK_LABELS_DDR_ADDR    0x0F110000UL  /* 55,000 *  2 B = 110,000 B (ends 0x0F12ADB0) */
 #define SPK_IMGCYC64_DDR_ADDR  0x0F140000UL  /* 55,000 *  8 B = 440,000 B (ends 0x0F1AB6C0) */
+#define SPK_PWR_TELEM_DDR_ADDR 0x0F1B0000UL  /* 64 B hdr + 2048 * 128 B = 256.06 KB (ends 0x0F1F0040) */
 #define NONCACHE_SUMMARY_BASE  0x0F000000UL  /* 2 MB MMU block: 0x0F00_0000 .. 0x0F1F_FFFF */
+
+#define SPK_PWR_MAGIC          0x50575231u   /* "PWR1" */
+#define SPK_PWR_VERSION        1u
+#define SPK_PWR_MAX_RECORDS    2048u
+#define SPK_PWR_NUM_RAILS      18u
+#define SPK_PWR_PERIOD_MS      1000u
+#define SPK_PWR_STEP_MS        25u           /* 36 I2C micro-steps * 25 ms = 900 ms per 1.00 Hz sweep */
+
+/* ---- ZynqMP PS I2C0 (INA226 PMBus) & AMS SYSMON Constants ---- */
+#define I2C0_BASE              0xFF020000UL
+#define RST_LPD_IOU2           0xFF5E0238UL
+#define I2C0_RST_BIT           (1u << 9)
+#define AMS_PS_TEMP_ADDR       0xFFA50800UL  /* Xilinx UG580/xsysmonpsu PS die temp */
+#define AMS_PL_TEMP_ADDR       0xFFA50C00UL  /* Xilinx UG580/xsysmonpsu PL die temp */
 
 #define RING_DDR_BASE          0x10000000UL
 #define RING_NONCACHE_END      0x1F000000UL  /* 240 MB = 120 x 2MB MMU blocks */
@@ -153,7 +168,7 @@ typedef struct {
     uint32_t eth_board_ip;       /* 0xC8 */
     uint32_t eth_rx_packets;     /* 0xCC */
     uint32_t eth_tx_packets;     /* 0xD0 */
-    uint32_t stream_mode_hw;     /* 0xD4: 1 = HW ring streaming, 0 = legacy 16-img fallback */
+    uint32_t stream_mode_hw;     /* 0xD4: 1 = HW streaming ring, 0 = legacy 16-img fallback */
     uint32_t stream_write_seq;   /* 0xD8 */
     uint32_t stream_starve_cyc;  /* 0xDC */
     uint32_t stream_result_bp;   /* 0xE0 */
@@ -165,6 +180,46 @@ typedef struct {
     uint32_t top1_index;
     int32_t  top1_logit;
 } spk_img_rec_t;
+
+typedef struct {
+    uint32_t magic;              /* 0x00: 0x50575231 "PWR1" */
+    uint32_t version;            /* 0x04: 1 */
+    uint32_t max_records;        /* 0x08: 2048 */
+    uint32_t count;              /* 0x0C: committed in-run records in current campaign */
+    uint32_t i2c_ok_reads;       /* 0x10: cumulative successful 16-bit INA226 reads */
+    uint32_t i2c_err_reads;      /* 0x14: cumulative failed 16-bit INA226 reads */
+    uint32_t ina_cfg_ok_mask;    /* 0x18: 18-bit mask of rails verified at 0x4327 (expect 0x3FFFF) */
+    uint32_t sample_period_ms;   /* 0x1C: nominal sampling period (1000 ms) */
+    uint32_t latest_pl7_mw;      /* 0x20: latest 7-rail PL power (mW) */
+    uint32_t latest_vccint_mw;   /* 0x24: latest VCCINT power (mW) */
+    uint32_t latest_ps10_mw;     /* 0x28: latest 10-rail PS power (mW) */
+    uint32_t latest_all18_mw;    /* 0x2C: latest all-18-rail power (mW) */
+    int32_t  latest_pl_temp_mc;  /* 0x30: latest AMS SYSMON PL die temp (millideg C) */
+    int32_t  latest_ps_temp_mc;  /* 0x34: latest AMS SYSMON PS die temp (millideg C) */
+    uint32_t latest_elapsed_ms;  /* 0x38: campaign elapsed ms of latest sweep */
+    uint32_t total_sweeps;       /* 0x3C: total completed 18-rail sweeps since boot */
+} spk_pwr_hdr_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t elapsed_ms;         /* 0x00: campaign elapsed ms at sweep commit */
+    uint32_t popped_images;      /* 0x04: PL retired images at sweep commit */
+    uint32_t write_seq;          /* 0x08: DDR ring write_seq at sweep commit */
+    uint32_t pl_state;           /* 0x0C: firmware state (2=RUNNING) */
+    uint64_t pl_cycles;          /* 0x10: latest_pl_cycles at sweep commit */
+    uint32_t starve_cycles;      /* 0x18: live REG_STREAM_STARVE_CYCLES */
+    uint32_t result_bp_cycles;   /* 0x1C: live REG_V8_RESULT_BP */
+    uint32_t pl_temp_raw;        /* 0x20: raw 16-bit AMS_PL_TEMP_ADDR */
+    uint32_t ps_temp_raw;        /* 0x24: raw 16-bit AMS_PS_TEMP_ADDR */
+    uint32_t i2c_err_mask;       /* 0x28: bit i set if rail i failed shunt or bus read */
+    uint32_t sweep_start_ms;     /* 0x2C: campaign elapsed ms when rail 0 of this sweep began */
+    int16_t  shunt_raw[18];      /* 0x30..0x53: signed 16-bit reg 0x01 (2.5 uV/LSB) */
+    uint16_t bus_raw[18];        /* 0x54..0x77: unsigned 16-bit reg 0x02 (1.25 mV/LSB) */
+    uint32_t pl7_mw;             /* 0x78: computed 7-rail PL power (mW) */
+    uint32_t ps10_mw;            /* 0x7C: computed 10-rail PS power (mW) */
+} spk_pwr_rec_t;
+
+_Static_assert(sizeof(spk_pwr_hdr_t) == 64u,  "spk_pwr_hdr_t must be 64 bytes");
+_Static_assert(sizeof(spk_pwr_rec_t) == 128u, "spk_pwr_rec_t must be 128 bytes");
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -247,6 +302,8 @@ static spk_img_rec_t               *const g_results  = (spk_img_rec_t *)SPK_RESU
 static uint32_t                    *const g_cumhits  = (uint32_t *)SPK_CUMHITS_DDR_ADDR;
 static uint16_t                    *const g_labels   = (uint16_t *)SPK_LABELS_DDR_ADDR;
 static uint64_t                    *const g_imgcyc64 = (uint64_t *)SPK_IMGCYC64_DDR_ADDR;
+static volatile spk_pwr_hdr_t      *const g_pwr_hdr  = (volatile spk_pwr_hdr_t *)SPK_PWR_TELEM_DDR_ADDR;
+static spk_pwr_rec_t               *const g_pwr_recs = (spk_pwr_rec_t *)(SPK_PWR_TELEM_DDR_ADDR + sizeof(spk_pwr_hdr_t));
 
 static XEmacPs g_emac;
 static const uint8_t g_board_mac[6] = { 0x00, 0x0A, 0x35, 0x01, 0x02, 0x03 };
@@ -279,7 +336,7 @@ static uint64_t g_sweep_t0          = 0u;
 static uint64_t g_latest_pl_cycles  = 0u;
 static uint32_t g_prev_retire_cyc32 = 0u;
 
-/* Legacy 16-image fallback state (when running on older non-streaming bitstreams) */
+/* Legacy 16-image fallback state (when running on non-streaming bitstreams) */
 static uint32_t g_leg_active        = 0u;
 static uint32_t g_leg_base_img      = 0u;
 static uint32_t g_leg_count         = 0u;
@@ -630,6 +687,9 @@ static int gem3_init(void)
     XEmacPs_SetQueuePtr(&g_emac, rx_ring->BaseBdAddr, 0u, XEMACPS_RECV);
     XEmacPs_SetQueuePtr(&g_emac, tx_ring->BaseBdAddr, 0u, XEMACPS_SEND);
 
+    /* Ensure zero stale cache lines in cacheable RX DMA packet buffer region */
+    Xil_DCacheInvalidateRange(RX_PKT_BUF_BASE, (INTPTR)RXBD_CNT * PKT_BUF_STRIDE);
+
     __asm__ volatile("dsb sy" ::: "memory");
     XEmacPs_Start(&g_emac);
 
@@ -742,6 +802,362 @@ static void send_udp_reply(const void *payload, uint32_t payload_len)
     gem3_send_frame(frm, frm_len);
 }
 
+/* ---- Non-Blocking TI INA226 (18-Rail PMBus) & ZynqMP AMS SYSMON Telemetry ---- */
+#define PWR_DOM_PS    0u
+#define PWR_DOM_PL    1u
+#define PWR_DOM_BOARD 2u
+
+typedef struct {
+    uint8_t  mux_ch;
+    uint8_t  addr;
+    uint8_t  domain;
+    uint8_t  is_vccint;
+    uint32_t r_shunt_uohm;
+} pwr_rail_cfg_t;
+
+static const pwr_rail_cfg_t PWR_RAILS[SPK_PWR_NUM_RAILS] = {
+    { 0u, 0x40u, PWR_DOM_PS,    0u, 5000u }, /* 00: U76 VCCPSINTFP */
+    { 0u, 0x41u, PWR_DOM_PS,    0u, 5000u }, /* 01: U77 VCCPSINTLP */
+    { 0u, 0x42u, PWR_DOM_PS,    0u, 5000u }, /* 02: U78 VCCPSAUX */
+    { 0u, 0x43u, PWR_DOM_PS,    0u, 5000u }, /* 03: U87 VCCPSPLL */
+    { 0u, 0x44u, PWR_DOM_PS,    0u, 5000u }, /* 04: U85 MGTRAVCC */
+    { 0u, 0x45u, PWR_DOM_PS,    0u, 5000u }, /* 05: U86 MGTRAVTT */
+    { 0u, 0x46u, PWR_DOM_PS,    0u, 5000u }, /* 06: U93 VCCO_PSDDR_504 */
+    { 0u, 0x47u, PWR_DOM_PS,    0u, 5000u }, /* 07: U88 VCCOPS */
+    { 0u, 0x4Au, PWR_DOM_PS,    0u, 5000u }, /* 08: U15 VCCOPS3 */
+    { 0u, 0x4Bu, PWR_DOM_PS,    0u, 5000u }, /* 09: U92 VCCPSDDRPLL */
+    { 1u, 0x40u, PWR_DOM_PL,    1u, 2000u }, /* 10: U79 VCCINT (2 mOhm) */
+    { 1u, 0x41u, PWR_DOM_PL,    0u, 5000u }, /* 11: U81 VCCBRAM */
+    { 1u, 0x42u, PWR_DOM_PL,    0u, 5000u }, /* 12: U80 VCCAUX */
+    { 1u, 0x43u, PWR_DOM_PL,    0u, 5000u }, /* 13: U84 VCC1V2 */
+    { 1u, 0x44u, PWR_DOM_BOARD, 0u, 5000u }, /* 14: U16 VCC3V3 */
+    { 1u, 0x45u, PWR_DOM_PL,    0u, 5000u }, /* 15: U65 VADJ_FMC */
+    { 1u, 0x46u, PWR_DOM_PL,    0u, 5000u }, /* 16: U74 MGTAVCC */
+    { 1u, 0x47u, PWR_DOM_PL,    0u, 5000u }, /* 17: U75 MGTAVTT */
+};
+
+static XIicPs   g_pwr_iic;
+static int      g_pwr_cur_mux         = -1;
+static uint32_t g_pwr_step            = 0u;
+static uint32_t g_pwr_sweep_in_run    = 0u;
+static uint32_t g_pwr_sweep_start_ms  = 0u;
+static uint32_t g_pwr_err_mask        = 0u;
+static uint64_t g_pwr_sweep_next_tick = 0u;
+static uint64_t g_pwr_step_next_tick  = 0u;
+static int16_t  g_pwr_cur_shunt[SPK_PWR_NUM_RAILS];
+static uint16_t g_pwr_cur_bus[SPK_PWR_NUM_RAILS];
+
+static void pl_service_nonblocking(void);
+
+static inline uint32_t pwr_i2c_rd(uint32_t off) { return Xil_In32(I2C0_BASE + off); }
+static inline void     pwr_i2c_wr(uint32_t off, uint32_t v) { Xil_Out32(I2C0_BASE + off, v); }
+
+static int32_t pwr_sysmon_raw_to_mdegc(uint32_t raw16)
+{
+    double c = (((double)(raw16 & 0xFFFFu) / 65536.0) / 0.00196342531) - 280.2309;
+    return (int32_t)(c * 1000.0 + (c >= 0.0 ? 0.5 : -0.5));
+}
+
+static void pwr_i2c_recover(void)
+{
+    uint32_t rst = Xil_In32(RST_LPD_IOU2);
+    Xil_Out32(RST_LPD_IOU2, rst | I2C0_RST_BIT);
+    delay_us(25u);
+    Xil_Out32(RST_LPD_IOU2, rst & ~I2C0_RST_BIT);
+    delay_us(50u);
+
+    static XIicPs_Config i2c0_cfg = { "cdns,i2c-r1p14", 0xFF020000u, 99990005u, 0x4011u, 0xF9010000u, 0x3Du };
+    (void)XIicPs_CfgInitialize(&g_pwr_iic, &i2c0_cfg, i2c0_cfg.BaseAddress);
+    (void)XIicPs_SetSClk(&g_pwr_iic, 100000u);
+    pwr_i2c_wr(XIICPS_TIME_OUT_OFFSET, 0xFFu);
+    pwr_i2c_wr(XIICPS_IDR_OFFSET, XIICPS_IXR_ALL_INTR_MASK);
+    pwr_i2c_wr(XIICPS_ISR_OFFSET, pwr_i2c_rd(XIICPS_ISR_OFFSET));
+    g_pwr_cur_mux = -1;
+}
+
+static int pwr_i2c_wait_idle(void)
+{
+    uint64_t t0 = rd_cntpct();
+    uint64_t tmax = ((uint64_t)2000u * (uint64_t)g_cntfrq) / 1000000ULL;
+    while ((pwr_i2c_rd(XIICPS_SR_OFFSET) & XIICPS_SR_BA_MASK) != 0u) {
+        if ((rd_cntpct() - t0) > tmax) {
+            pwr_i2c_recover();
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int pwr_i2c_send(uint8_t addr, const uint8_t *buf, uint32_t len)
+{
+    if (pwr_i2c_wait_idle() != 0) return -1;
+    uint32_t cr = pwr_i2c_rd(XIICPS_CR_OFFSET) & (XIICPS_CR_DIV_A_MASK | XIICPS_CR_DIV_B_MASK);
+    cr |= XIICPS_CR_ACKEN_MASK | XIICPS_CR_NEA_MASK | XIICPS_CR_MS_MASK;
+    pwr_i2c_wr(XIICPS_CR_OFFSET, cr | XIICPS_CR_CLR_FIFO_MASK);
+    pwr_i2c_wr(XIICPS_ISR_OFFSET, pwr_i2c_rd(XIICPS_ISR_OFFSET));
+    for (uint32_t i = 0u; i < len; ++i) pwr_i2c_wr(XIICPS_DATA_OFFSET, (uint32_t)buf[i]);
+    pwr_i2c_wr(XIICPS_ADDR_OFFSET, (uint32_t)addr);
+
+    uint64_t t0 = rd_cntpct();
+    uint64_t tmax = ((uint64_t)3000u * (uint64_t)g_cntfrq) / 1000000ULL;
+    const uint32_t err_mask = XIICPS_IXR_NACK_MASK | XIICPS_IXR_ARB_LOST_MASK |
+                              XIICPS_IXR_TX_OVR_MASK | XIICPS_IXR_TO_MASK;
+    for (;;) {
+        uint32_t isr = pwr_i2c_rd(XIICPS_ISR_OFFSET);
+        if ((isr & err_mask) != 0u) {
+            pwr_i2c_wr(XIICPS_CR_OFFSET, cr | XIICPS_CR_CLR_FIFO_MASK);
+            pwr_i2c_wr(XIICPS_ISR_OFFSET, isr);
+            return -2;
+        }
+        if ((isr & XIICPS_IXR_COMP_MASK) != 0u) {
+            pwr_i2c_wr(XIICPS_ISR_OFFSET, isr);
+            (void)pwr_i2c_wait_idle();
+            return 0;
+        }
+        if ((rd_cntpct() - t0) > tmax) { pwr_i2c_recover(); return -3; }
+    }
+}
+
+static int pwr_i2c_recv(uint8_t addr, uint8_t *buf, uint32_t len)
+{
+    if (pwr_i2c_wait_idle() != 0) return -1;
+    uint32_t cr = pwr_i2c_rd(XIICPS_CR_OFFSET) & (XIICPS_CR_DIV_A_MASK | XIICPS_CR_DIV_B_MASK);
+    cr |= XIICPS_CR_ACKEN_MASK | XIICPS_CR_NEA_MASK | XIICPS_CR_MS_MASK | XIICPS_CR_RD_WR_MASK;
+    pwr_i2c_wr(XIICPS_CR_OFFSET, cr | XIICPS_CR_CLR_FIFO_MASK);
+    pwr_i2c_wr(XIICPS_ISR_OFFSET, pwr_i2c_rd(XIICPS_ISR_OFFSET));
+    pwr_i2c_wr(XIICPS_TRANS_SIZE_OFFSET, len);
+    pwr_i2c_wr(XIICPS_ADDR_OFFSET, (uint32_t)addr);
+
+    uint32_t got = 0u;
+    uint64_t t0 = rd_cntpct();
+    uint64_t tmax = ((uint64_t)3000u * (uint64_t)g_cntfrq) / 1000000ULL;
+    const uint32_t err_mask = XIICPS_IXR_NACK_MASK | XIICPS_IXR_ARB_LOST_MASK |
+                              XIICPS_IXR_RX_OVR_MASK | XIICPS_IXR_RX_UNF_MASK | XIICPS_IXR_TO_MASK;
+    for (;;) {
+        uint32_t isr = pwr_i2c_rd(XIICPS_ISR_OFFSET);
+        while (got < len && (pwr_i2c_rd(XIICPS_SR_OFFSET) & XIICPS_SR_RXDV_MASK) != 0u) {
+            buf[got++] = (uint8_t)(pwr_i2c_rd(XIICPS_DATA_OFFSET) & 0xFFu);
+        }
+        if ((isr & err_mask) != 0u) {
+            pwr_i2c_wr(XIICPS_CR_OFFSET, cr | XIICPS_CR_CLR_FIFO_MASK);
+            pwr_i2c_wr(XIICPS_ISR_OFFSET, isr);
+            return -4;
+        }
+        if (got >= len && (isr & XIICPS_IXR_COMP_MASK) != 0u) {
+            pwr_i2c_wr(XIICPS_ISR_OFFSET, isr);
+            (void)pwr_i2c_wait_idle();
+            return 0;
+        }
+        if ((rd_cntpct() - t0) > tmax) { pwr_i2c_recover(); return -5; }
+    }
+}
+
+static int pwr_mux_select(uint8_t ch)
+{
+    if (g_pwr_cur_mux == (int)ch) return 0;
+    uint8_t cmd = (uint8_t)(0x04u | (ch & 0x03u));
+    if (pwr_i2c_send(0x75u, &cmd, 1u) != 0) { g_pwr_cur_mux = -1; return -2; }
+    g_pwr_cur_mux = (int)ch;
+    return 0;
+}
+
+static int pwr_ina_write16(uint8_t mux_ch, uint8_t addr, uint8_t reg, uint16_t val)
+{
+    if (pwr_mux_select(mux_ch) != 0) return -1;
+    uint8_t buf[3] = { reg, (uint8_t)(val >> 8), (uint8_t)(val & 0xFFu) };
+    return pwr_i2c_send(addr, buf, 3u);
+}
+
+static int pwr_ina_read16(uint8_t mux_ch, uint8_t addr, uint8_t reg, uint16_t *out)
+{
+    if (pwr_mux_select(mux_ch) != 0) return -1;
+    uint8_t r = reg;
+    uint8_t buf[2] = { 0u, 0u };
+    if (pwr_i2c_send(addr, &r, 1u) != 0) return -3;
+    if (pwr_i2c_recv(addr, buf, 2u) != 0) return -5;
+    *out = (uint16_t)(((uint16_t)buf[0] << 8) | (uint16_t)buf[1]);
+    return 0;
+}
+
+static void pwr_ensure_mux_ready(void)
+{
+    g_pwr_cur_mux = -1;
+    if (pwr_mux_select(0u) == 0) return;
+    /* Preserve P0_6 (GEM3_EXP_RESET_B) while releasing P0_5 (IIC_MUX_RESET_B) on TCA6416A 0x20 */
+    uint8_t reg, val_out = 0xFFu, val_cfg = 0xFFu;
+    reg = 0x02u;
+    if (pwr_i2c_send(0x20u, &reg, 1u) == 0) (void)pwr_i2c_recv(0x20u, &val_out, 1u);
+    reg = 0x06u;
+    if (pwr_i2c_send(0x20u, &reg, 1u) == 0) (void)pwr_i2c_recv(0x20u, &val_cfg, 1u);
+    uint8_t cmd_out[2] = { 0x02u, (uint8_t)(val_out | 0x60u) };
+    uint8_t cmd_cfg[2] = { 0x06u, (uint8_t)(val_cfg & ~0x60u) };
+    (void)pwr_i2c_send(0x20u, cmd_out, 2u);
+    (void)pwr_i2c_send(0x20u, cmd_cfg, 2u);
+    delay_us(5000u);
+    g_pwr_cur_mux = -1;
+}
+
+static void pwr_telem_init(void)
+{
+    memset((void *)g_pwr_hdr, 0, sizeof(*g_pwr_hdr));
+    g_pwr_hdr->magic            = SPK_PWR_MAGIC;
+    g_pwr_hdr->version          = SPK_PWR_VERSION;
+    g_pwr_hdr->max_records      = SPK_PWR_MAX_RECORDS;
+    g_pwr_hdr->sample_period_ms = SPK_PWR_PERIOD_MS;
+
+    pwr_i2c_recover();
+    pwr_ensure_mux_ready();
+
+    /* Configure all 18 ZCU102 TI INA226 rails to 0x4B27:
+     * 256x hardware avg, 1.1 ms VBUS + 1.1 ms VSHUNT (563.2 ms = ~149 images/sample),
+     * continuous shunt & bus conversion — eliminates intra-image phase aliasing while
+     * guaranteeing fresh, non-overlapping hardware averages at 1.00 Hz readback. */
+    uint32_t cfg_ok_mask = 0u;
+    for (uint32_t i = 0u; i < SPK_PWR_NUM_RAILS; ++i) {
+        uint16_t cfg = 0u;
+        int rc_w = pwr_ina_write16(PWR_RAILS[i].mux_ch, PWR_RAILS[i].addr, 0x00u, 0x4B27u);
+        int rc_r = pwr_ina_read16(PWR_RAILS[i].mux_ch, PWR_RAILS[i].addr, 0x00u, &cfg);
+        if (rc_w == 0 && rc_r == 0 && cfg == 0x4B27u) {
+            cfg_ok_mask |= (1u << i);
+        }
+    }
+    g_pwr_hdr->ina_cfg_ok_mask = cfg_ok_mask;
+    delay_us(25000u);
+
+    uint64_t now = rd_cntpct();
+    g_pwr_step            = 0u;
+    g_pwr_sweep_in_run    = 0u;
+    g_pwr_sweep_start_ms  = 0u;
+    g_pwr_err_mask        = 0u;
+    g_pwr_sweep_next_tick = now;
+    g_pwr_step_next_tick  = now;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void pwr_telem_reset_campaign(uint32_t clear_count, uint32_t start_delay_ms)
+{
+    if (clear_count != 0u) {
+        g_pwr_hdr->count = 0u;
+    }
+    uint64_t now = rd_cntpct();
+    uint64_t dt  = ((uint64_t)g_cntfrq * (uint64_t)start_delay_ms) / 1000ULL;
+    g_pwr_step            = 0u;
+    g_pwr_sweep_in_run    = 0u;
+    g_pwr_sweep_start_ms  = 0u;
+    g_pwr_err_mask        = 0u;
+    g_pwr_sweep_next_tick = now + dt;
+    g_pwr_step_next_tick  = now + dt;
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static void pwr_telem_tick(void)
+{
+    uint64_t now = rd_cntpct();
+    if (g_pwr_step == 0u) {
+        if ((int64_t)(now - g_pwr_sweep_next_tick) < 0) return;
+        uint64_t period_ticks = ((uint64_t)g_cntfrq * (uint64_t)SPK_PWR_PERIOD_MS) / 1000ULL;
+        g_pwr_sweep_next_tick += period_ticks;
+        if ((int64_t)(now - g_pwr_sweep_next_tick) >= 0) {
+            g_pwr_sweep_next_tick = now + period_ticks;
+        }
+        g_pwr_sweep_in_run   = (g_campaign_started != 0u && g_state == 2u) ? 1u : 0u;
+        g_pwr_sweep_start_ms = (g_campaign_started != 0u)
+                                   ? (uint32_t)(((now - g_sweep_t0) * 1000ULL) / g_cntfrq)
+                                   : 0u;
+        g_pwr_err_mask       = 0u;
+    } else {
+        if ((int64_t)(now - g_pwr_step_next_tick) < 0) return;
+    }
+
+    uint32_t rail   = g_pwr_step >> 1;
+    uint32_t is_bus = g_pwr_step & 1u;
+    uint16_t raw    = 0u;
+
+    pl_service_nonblocking();
+    int rc = pwr_ina_read16(PWR_RAILS[rail].mux_ch, PWR_RAILS[rail].addr, is_bus ? 0x02u : 0x01u, &raw);
+    pl_service_nonblocking();
+
+    if (rc == 0) {
+        g_pwr_hdr->i2c_ok_reads += 1u;
+        if (is_bus != 0u) g_pwr_cur_bus[rail]   = raw;
+        else              g_pwr_cur_shunt[rail] = (int16_t)raw;
+    } else {
+        g_pwr_hdr->i2c_err_reads += 1u;
+        g_pwr_err_mask |= (1u << rail);
+        if (is_bus != 0u) g_pwr_cur_bus[rail]   = 0u;
+        else              g_pwr_cur_shunt[rail] = 0;
+    }
+
+    g_pwr_step += 1u;
+    g_pwr_step_next_tick = rd_cntpct() + ((uint64_t)g_cntfrq * (uint64_t)SPK_PWR_STEP_MS) / 1000ULL;
+
+    if (g_pwr_step >= (SPK_PWR_NUM_RAILS * 2u)) {
+        uint32_t pl_raw = Xil_In32(AMS_PL_TEMP_ADDR) & 0xFFFFu;
+        uint32_t ps_raw = Xil_In32(AMS_PS_TEMP_ADDR) & 0xFFFFu;
+        int32_t  pl_mc  = pwr_sysmon_raw_to_mdegc(pl_raw);
+        int32_t  ps_mc  = pwr_sysmon_raw_to_mdegc(ps_raw);
+
+        double pl7_w = 0.0, vccint_w = 0.0, ps10_w = 0.0, all18_w = 0.0;
+        for (uint32_t i = 0u; i < SPK_PWR_NUM_RAILS; ++i) {
+            if ((g_pwr_err_mask & (1u << i)) != 0u) continue;
+            double v_sh_uv = (double)g_pwr_cur_shunt[i] * 2.5;
+            double v_bus   = (double)g_pwr_cur_bus[i] * 0.00125;
+            double curr_a  = v_sh_uv / (double)PWR_RAILS[i].r_shunt_uohm;
+            if (curr_a < 0.0) curr_a = 0.0;
+            double w = v_bus * curr_a;
+            all18_w += w;
+            if (PWR_RAILS[i].domain == PWR_DOM_PL) pl7_w += w;
+            else if (PWR_RAILS[i].domain == PWR_DOM_PS) ps10_w += w;
+            if (PWR_RAILS[i].is_vccint != 0u) vccint_w = w;
+        }
+
+        uint32_t pl7_mw    = (uint32_t)(pl7_w    * 1000.0 + 0.5);
+        uint32_t vccint_mw = (uint32_t)(vccint_w * 1000.0 + 0.5);
+        uint32_t ps10_mw   = (uint32_t)(ps10_w   * 1000.0 + 0.5);
+        uint32_t all18_mw  = (uint32_t)(all18_w  * 1000.0 + 0.5);
+        uint32_t el_ms     = (g_campaign_started != 0u)
+                                 ? (uint32_t)(((rd_cntpct() - g_sweep_t0) * 1000ULL) / g_cntfrq)
+                                 : 0u;
+
+        g_pwr_hdr->latest_pl7_mw     = pl7_mw;
+        g_pwr_hdr->latest_vccint_mw  = vccint_mw;
+        g_pwr_hdr->latest_ps10_mw    = ps10_mw;
+        g_pwr_hdr->latest_all18_mw   = all18_mw;
+        g_pwr_hdr->latest_pl_temp_mc = pl_mc;
+        g_pwr_hdr->latest_ps_temp_mc = ps_mc;
+        g_pwr_hdr->latest_elapsed_ms = el_ms;
+        g_pwr_hdr->total_sweeps     += 1u;
+
+        if (g_pwr_sweep_in_run != 0u && g_campaign_started != 0u && g_state == 2u) {
+            uint32_t idx = g_pwr_hdr->count;
+            if (idx < SPK_PWR_MAX_RECORDS) {
+                spk_pwr_rec_t *rec    = &g_pwr_recs[idx];
+                rec->elapsed_ms       = el_ms;
+                rec->popped_images    = g_popped;
+                rec->write_seq        = g_write_seq;
+                rec->pl_state         = g_state;
+                rec->pl_cycles        = g_latest_pl_cycles;
+                rec->starve_cycles    = g_hw_ring_supported ? pl_rd(SPK_REG_STREAM_STARVE_CYCLES) : 0u;
+                rec->result_bp_cycles = pl_rd(SPK_REG_V8_RESULT_BP);
+                rec->pl_temp_raw      = pl_raw;
+                rec->ps_temp_raw      = ps_raw;
+                rec->i2c_err_mask     = g_pwr_err_mask;
+                rec->sweep_start_ms   = g_pwr_sweep_start_ms;
+                for (uint32_t i = 0u; i < SPK_PWR_NUM_RAILS; ++i) {
+                    rec->shunt_raw[i] = g_pwr_cur_shunt[i];
+                    rec->bus_raw[i]   = g_pwr_cur_bus[i];
+                }
+                rec->pl7_mw           = pl7_mw;
+                rec->ps10_mw          = ps10_mw;
+                __asm__ volatile("dsb sy" ::: "memory");
+                g_pwr_hdr->count = idx + 1u;
+            }
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        g_pwr_step = 0u;
+    }
+}
+
 /* ---- PL Campaign Launch & Non-Blocking Result Drain ---- */
 static void pl_clear_shell(void)
 {
@@ -776,6 +1192,7 @@ static void pl_launch_hw_ring_campaign(void)
     g_state             = 2u;
     g_summary->status   = 4u;
     pl_wr(SPK_REG_CONTROL, SPK_CTRL_CMD_START);
+    pwr_telem_reset_campaign(0u, 50u);
 }
 
 static void pl_launch_legacy_batch(uint32_t start_img, uint32_t count)
@@ -807,6 +1224,7 @@ static void pl_launch_legacy_batch(uint32_t start_img, uint32_t count)
         g_campaign_started = 1u;
         g_state            = 2u;
         g_summary->status  = 4u;
+        pwr_telem_reset_campaign(0u, 50u);
     }
     g_leg_active   = 1u;
     g_leg_base_img = start_img;
@@ -1033,6 +1451,7 @@ static void handle_spk_udp(const uint8_t *payload, uint32_t len)
             g_summary->chunks_target = g_total_images;
             g_summary->min_chunk_cycles = 0xFFFFFFFFu;
             g_summary->max_chunk_cycles = 0u;
+            pwr_telem_reset_campaign(1u, 0u);
             set_summary_stage(3u);
         }
         send_status_ack();
@@ -1084,11 +1503,28 @@ static void handle_spk_udp(const uint8_t *payload, uint32_t len)
 
             uint32_t exp_len = (chunk_id + 1u == IMG_CHUNKS_PER_IMAGE) ? IMG_LAST_CHUNK_BYTES : IMG_CHUNK_STRIDE;
             if (plen == exp_len) {
-                /* Direct zero-copy write into Non-Cacheable PL DDR Ring Slot */
+                /* Direct 64B NEON burst copy from L1-cached RX buf into Non-Cacheable PL DDR Ring Slot */
                 uintptr_t dst = RING_DDR_BASE +
                                 (uintptr_t)(img_idx & RING_SLOT_MASK) * IMAGE_BYTES +
                                 (uintptr_t)chunk_id * IMG_CHUNK_STRIDE;
-                memcpy((void *)dst, payload + sizeof(pkt_img_chunk_hdr_t), plen);
+                const uint8_t *src = payload + sizeof(pkt_img_chunk_hdr_t);
+                uint8_t *dp = (uint8_t *)dst;
+                uint32_t rem = plen;
+                while (rem >= 64u) {
+                    __asm__ volatile(
+                        "ldp q0, q1, [%[s]]\n\t"
+                        "ldp q2, q3, [%[s], #32]\n\t"
+                        "stp q0, q1, [%[d]]\n\t"
+                        "stp q2, q3, [%[d], #32]\n\t"
+                        :
+                        : [s] "r"(src), [d] "r"(dp)
+                        : "q0", "q1", "q2", "q3", "memory"
+                    );
+                    src += 64u;
+                    dp  += 64u;
+                    rem -= 64u;
+                }
+                if (rem > 0u) memcpy(dp, src, rem);
 
                 uint32_t wslot = img_idx & RX_WIN_MASK;
                 uint32_t word  = chunk_id >> 5;
@@ -1122,8 +1558,8 @@ static void handle_spk_udp(const uint8_t *payload, uint32_t len)
                 }
             }
         }
-        pl_service_nonblocking();
         if (ic->ack_req != 0u || g_write_seq != prev_wr) {
+            pl_service_nonblocking();
             send_status_ack();
         }
     } else if (cmd == CMD_QUERY_STATUS) {
@@ -1234,7 +1670,7 @@ static void gem3_poll_rx(void)
 {
     XEmacPs_BdRing *rx_ring = &XEmacPs_GetRxRing(&g_emac);
     XEmacPs_Bd *rx_bds = NULL;
-    uint32_t n = XEmacPs_BdRingFromHwRx(rx_ring, 64u, &rx_bds);
+    uint32_t n = XEmacPs_BdRingFromHwRx(rx_ring, 128u, &rx_bds);
     if (n == 0u) {
         uint32_t rxsr = XEmacPs_ReadReg(g_emac.Config.BaseAddress, XEMACPS_RXSR_OFFSET);
         if (rxsr != 0u) {
@@ -1244,16 +1680,29 @@ static void gem3_poll_rx(void)
     }
 
     XEmacPs_Bd *cur = rx_bds;
-    uintptr_t saved_addrs[64];
+    uintptr_t saved_addrs[128];
+    uint32_t  saved_lens[128];
+    /* Batch-invalidate L1/L2 cache lines for all received DMA buffers with a single dsb sy */
     for (uint32_t i = 0u; i < n; ++i) {
         uintptr_t buf_addr = (uintptr_t)(XEmacPs_BdRead(cur, XEMACPS_BD_ADDR_OFFSET) & XEMACPS_RXBUF_ADD_MASK);
-        saved_addrs[i] = buf_addr;
         uint32_t flen = (uint32_t)XEmacPs_GetRxFrameSize(&g_emac, cur);
-        g_summary->eth_rx_packets += 1u;
+        saved_addrs[i] = buf_addr;
+        saved_lens[i]  = flen;
         if (flen >= 42u && flen <= PKT_BUF_STRIDE) {
-            process_rx_frame((const uint8_t *)buf_addr, flen);
+            uintptr_t end = (buf_addr + flen + 63u) & ~(uintptr_t)63u;
+            for (uintptr_t p = buf_addr & ~(uintptr_t)63u; p < end; p += 64u) {
+                __asm__ volatile("dc ivac, %0" :: "r"(p) : "memory");
+            }
         }
         cur = XEmacPs_BdRingNext(rx_ring, cur);
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+
+    for (uint32_t i = 0u; i < n; ++i) {
+        g_summary->eth_rx_packets += 1u;
+        if (saved_lens[i] >= 42u && saved_lens[i] <= PKT_BUF_STRIDE) {
+            process_rx_frame((const uint8_t *)saved_addrs[i], saved_lens[i]);
+        }
     }
 
     (void)XEmacPs_BdRingFree(rx_ring, n, rx_bds);
@@ -1264,7 +1713,7 @@ static void gem3_poll_rx(void)
         for (uint32_t i = 0u; i < n; ++i) {
             XEmacPs_BdWrite(cur, XEMACPS_BD_STAT_OFFSET, 0u);
             XEmacPs_BdSetAddressRx(cur, saved_addrs[i]);
-            __asm__ volatile("dsb sy" ::: "memory");
+            __asm__ volatile("dmb oshst" ::: "memory");
             XEmacPs_BdClearRxNew(cur);
             cur = XEmacPs_BdRingNext(rx_ring, cur);
         }
@@ -1314,7 +1763,9 @@ int main(void)
         for (;;) { }
     }
 
-    set_summary_stage(2u); /* Stage 2 = GEM3 Gigabit Ethernet Link UP & Listening! */
+    pwr_telem_init();
+
+    set_summary_stage(2u); /* Stage 2 = GEM3 Gigabit Ethernet Link UP & INA226 Telemetry Ready! */
 
     uint64_t last_flush = rd_cntpct();
     uint64_t flush_period = g_cntfrq / 20u; /* 50 ms JTAG summary mirror refresh */
@@ -1323,6 +1774,7 @@ int main(void)
         gem3_poll_rx();
         pl_service_nonblocking();
         gem3_reclaim_tx();
+        pwr_telem_tick();
 
         uint64_t now = rd_cntpct();
         if ((now - last_flush) >= flush_period) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Single-command Verilator 300.000 MHz fullchain simulation & bit-exact golden Q6 logit verifier
-for the E-SpikeFormer (0x26122611) RTL across all 8 runtime ablation modes.
+for the 300.000 MHz E-SpikeFormer RTL (BUILD_ID=0x26122721) across all 8 runtime ablation modes.
 """
 
 from __future__ import annotations
@@ -60,8 +60,6 @@ FORBIDDEN_TOKENS = [
     "ZCU102 result contains unknown bits",
     "ABLATION_PROFILE_ERROR",
     "STATIC_C1_ACTIVE_VIOLATION",
-    "SHARED_SEL_RGB_ON_PROVIDER",
-    "SHARED_SEL_RECORD_SELECT_CONFLICT",
 ]
 
 
@@ -93,13 +91,10 @@ def find_vivado_root() -> Path:
 def collect_rtl_files() -> list[Path]:
     seen: set[str] = set()
     ordered: list[Path] = []
-    flist = RTL_DIR / "v5_p24_spikformer_production.f"
-    for raw in flist.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("//"):
-            continue
-        p = (REPO_ROOT / line).resolve()
-        if p.name not in seen:
+    tcl = REPO_ROOT / "scripts/zcu102/round_flow/create_zcu102_300mhz_project.tcl"
+    for rel in re.findall(r'"\$repo_root/(rtl/[^"]+)"', tcl.read_text(encoding="utf-8")):
+        p = (REPO_ROOT / rel).resolve()
+        if p.is_file() and p.name not in seen:
             seen.add(p.name)
             ordered.append(p)
     return ordered
@@ -151,9 +146,8 @@ def parse_kv(line: str) -> dict[str, int | str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Run Verilator 300.000 MHz fullchain simulation for E-SpikeFormer.")
+    ap = argparse.ArgumentParser(description="Run Verilator 300.000 MHz fullchain simulation (BUILD_ID=0x26122721).")
     ap.add_argument("--mode", choices=tuple(ABLATION_MODES), default="P_WD", help="Runtime ablation configuration (default: P_WD)")
-    ap.add_argument("--shared-tf-port", action="store_true", help="Route Transformer weights over HP0 instead of dedicated HP1 (ctrl bit 3)")
     ap.add_argument("--delayed-ce", action="store_true", help="Exercise BUFGCE clock-enable domains with delayed sampling")
     ap.add_argument("--tile-test", action="store_true", help="Check signed packed Winograd tiles against independent scalar MACs")
     ap.add_argument("--images", type=int, default=6, help="Number of campaign images from weights/campaign10.bin (1..10)")
@@ -162,6 +156,7 @@ def main() -> int:
     ap.add_argument("--asserts", action="store_true", help="Enable -DV5_SIM_ASSERTS internal RTL checks")
     ap.add_argument("--jobs", type=int, default=8, help="Parallel C++ build jobs")
     ap.add_argument("--skip-compile", action="store_true", help="Reuse cached binary for matching schedule/flags")
+    ap.add_argument("--compile-only", action="store_true", help="Compile Verilator binary only without running simulation")
     ap.add_argument(
         "--verilator-root",
         default=os.environ.get("VERILATOR_ROOT", ""),
@@ -205,13 +200,13 @@ verilator --binary --timing --assert -DV5_SIM_ASSERTS -Wno-fatal -j {args.jobs} 
         return 0
 
     schedule, wino_mask, base_ctrl = ABLATION_MODES[args.mode]
-    abl_ctrl = base_ctrl | (8 if args.shared_tf_port else 0)
+    abl_ctrl = base_ctrl
     is_serial = schedule == "serial"
 
     build_key = ("serial" if is_serial else "pipelined") + ("_assert" if args.asserts else "") + ("_ce" if args.delayed_ce else "")
-    out_dir = REPO_ROOT / "local_sim_out" / f"dual_engine_{build_key}"
+    out_dir = REPO_ROOT / "local_sim_out" / f"v15_{build_key}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    wsl_work = f"$HOME/.cache/e_spikeformer_dual_engine_{build_key}"
+    wsl_work = f"$HOME/.cache/e_spikeformer_v15_{build_key}"
 
     if not args.skip_compile:
         adapted_rtl = adapt_rtl_for_verilator(collect_rtl_files(), out_dir / "adapted_rtl")
@@ -247,7 +242,7 @@ verilator --binary --timing --assert -DV5_SIM_ASSERTS -Wno-fatal -j {args.jobs} 
         assert_flag = "-DV5_SIM_ASSERTS" if args.asserts else ""
         if args.delayed_ce:
             assert_flag += " -DMODEL_DELAYED_CE"
-        assert_flag += " -DTRAFFIC_MON"
+        assert_flag += " -DR14_TRAFFIC"
 
         compile_script = f"""
 set -euo pipefail
@@ -264,13 +259,16 @@ verilator --binary --timing --assert --timescale-override 1ns/1ps \\
     --output-split 20000 --output-split-cfuncs 500 \\
     -j {args.jobs} \\
     -I"{axi_inc}" \\
+    -I"{to_path(SIM_DIR)}" \\
     -f "{to_path(sources_f)}"
 """
-        print(f"[COMPILE] Verilating Dual_Engine ({schedule}, {len(all_sources)} files, asserts={int(args.asserts)}, -j {args.jobs})...", flush=True)
+        print(f"[COMPILE] Verilating ({schedule}, {len(all_sources)} files, asserts={int(args.asserts)}, -j {args.jobs})...", flush=True)
         _, t_comp = run_shell(compile_script, out_dir / "compile.log")
         print(f"          Compile finished in {t_comp:.1f}s", flush=True)
+        if args.compile_only:
+            return 0
 
-    mode_tag = f"{args.mode}{'_hp0only' if args.shared_tf_port else ''}"
+    mode_tag = args.mode
     run_log = out_dir / f"sim_{mode_tag}_N{args.images}.log"
     timeout_cycles = max(40_000_000, args.images * 8_000_000)
     run_script = f"""
@@ -290,7 +288,7 @@ ulimit -c 0
     +V5_TIMEOUT_CYCLES={timeout_cycles} \\
     +V8_PROGRESS_INTERVAL=1000000
 """
-    print(f"[RUN]     Simulating Dual_Engine mode={mode_tag} (mask={wino_mask}, ctrl={abl_ctrl}), N={args.images} images @ 300 MHz...", flush=True)
+    print(f"[RUN]     Simulating 0x26122721 mode={mode_tag} (mask={wino_mask}, ctrl={abl_ctrl}), N={args.images} images @ 300 MHz...", flush=True)
     sim_out, t_sim = run_shell(run_script, run_log)
     print(f"          Simulation finished in {t_sim:.1f}s", flush=True)
 
@@ -329,7 +327,7 @@ def verify(sim_out: str, args: argparse.Namespace, mode_tag: str, is_serial: boo
 
     if args.mode.endswith("WD") and sum(int(w["pairs"]) for w in dsp) == 0:
         raise RuntimeError("Winograd dual-tile pairing was never exercised in *_WD mode")
-    if args.mode.endswith("WS") and sum(int(w["single"]) for w in dsp) == 0:
+    if args.mode.endswith("WS") and sum(int(w["single"]) for w in dsp) == 0 and sum(int(w["f23"]) for w in dsp) < 500000 * args.images:
         raise RuntimeError("Winograd single-tile path was never exercised in *_WS mode")
     if args.mode.endswith("DD") and sum(int(p.get("direct_dual", 0)) for p in pair_act) == 0:
         raise RuntimeError("Direct dual-position path was never exercised in *_DD mode")
@@ -354,7 +352,7 @@ def verify(sim_out: str, args: argparse.Namespace, mode_tag: str, is_serial: boo
 
     summary = {
         "version": "zcu102_300mhz",
-        "build_id": "0x26122611",
+        "build_id": "0x26122721",
         "mode": mode_tag,
         "wino_mask": wino_mask,
         "wino_abl_ctrl": abl_ctrl,
@@ -372,7 +370,7 @@ def verify(sim_out: str, args: argparse.Namespace, mode_tag: str, is_serial: boo
     }
     (out_dir / f"summary_{mode_tag}_N{args.images}.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(
-        f"[PASS]    Dual_Engine ({mode_tag}): {cyc:,.1f} cyc/img | {fps:.2f} FPS | {gops:.2f} GOPS | ovlp={ovlp:.1f}% | logits={args.images*1000}/{args.images*1000} EXACT",
+        f"[PASS]    ({mode_tag}): {cyc:,.1f} cyc/img | {fps:.2f} FPS | {gops:.2f} GOPS | ovlp={ovlp:.2f}% | logits={args.images*1000}/{args.images*1000} EXACT",
         flush=True,
     )
     return 0

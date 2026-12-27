@@ -4,8 +4,8 @@ set flow_dir    [file normalize [file dirname [info script]]]
 set repo_root   [file normalize [file join $flow_dir ../../..]]
 set ::env(SPK_REPO_ROOT) $repo_root
 if {![info exists ::env(SPK_TF_BRAM_ROWS)]} { set ::env(SPK_TF_BRAM_ROWS) 1 }
-set round_tag   [expr {[info exists ::env(SPK_ROUND_TAG)]   ? $::env(SPK_ROUND_TAG)   : "zcu102_300mhz"}]
-set build_id    [expr {[info exists ::env(SPK_BUILD_ID)]    ? $::env(SPK_BUILD_ID)    : "0x26122611"}]
+set round_tag   [expr {[info exists ::env(SPK_ROUND_TAG)]   ? $::env(SPK_ROUND_TAG)   : "dual_f23"}]
+set build_id    [expr {[info exists ::env(SPK_BUILD_ID)]    ? $::env(SPK_BUILD_ID)    : "0x26122010"}]
 set max_threads [expr {[info exists ::env(SPK_MAX_THREADS)] ? int($::env(SPK_MAX_THREADS)) : 8}]
 set impl_thr    [expr {[info exists ::env(SPK_IMPL_THREADS)] ? int($::env(SPK_IMPL_THREADS)) : 4}]
 set output      [expr {[info exists ::env(SPK_BUILD_DIR)]   ? $::env(SPK_BUILD_DIR)   : "$repo_root/local_builds/$round_tag"}]
@@ -306,9 +306,6 @@ puts [format "POST_ROUTE_RAW WNS=%.3f SETUP_FAIL=%d" $best_pr_wns $cur_pr_sfail]
 
 foreach {ptag pdir} {
     PHYS_OPT_1 Explore
-    PHYS_OPT_2 AggressiveExplore
-    PHYS_OPT_3 AlternateReplication
-    PHYS_OPT_4 AggressiveFanoutOpt
 } {
     if {$best_pr_wns >= 0.0 && $cur_pr_sfail == 0} { break }
     catch {phys_opt_design -directive $pdir}

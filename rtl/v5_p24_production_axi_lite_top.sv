@@ -92,7 +92,7 @@ module v5_p24_production_axi_lite_top #(
     output logic [1:0] m_axi_tf_arburst,
     output logic m_axi_tf_arvalid,
     input  logic m_axi_tf_arready,
-    input  logic [63:0] m_axi_tf_rdata,
+    input  logic [127:0] m_axi_tf_rdata,
     input  logic [1:0] m_axi_tf_rresp,
     input  logic m_axi_tf_rvalid,
     input  logic m_axi_tf_rlast,

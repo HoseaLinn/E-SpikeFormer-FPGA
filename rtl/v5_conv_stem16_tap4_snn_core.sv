@@ -335,6 +335,8 @@ module v5_conv_stem16_tap4_snn_core #(
     assign total_cycles = {32'd0, command_total_cycles_q};
     assign mac_cycles = {32'd0, command_mac_cycles_q};
     logic datapath_position_busy;
+    logic datapath_accumulation_done;
+    logic [OUTPUT_POS_W-1:0] result_position_q;       // position of the result still in the last two stages
     logic datapath_group_ready;
     logic [$clog2(GROUPS+1)-1:0] datapath_accepted_groups;
     logic datapath_result_valid;
@@ -716,7 +718,7 @@ module v5_conv_stem16_tap4_snn_core #(
         .clear(1'b0),
         .position_start(datapath_position_start_q),
         .bias_vec(bias_vector),
-        .position_busy(datapath_position_busy),
+        .position_busy(datapath_position_busy), .accumulation_done(datapath_accumulation_done),
         .group_valid(issue_valid_d2),
         .group_ready(datapath_group_ready),
         .group_last(issue_last_d2),
@@ -799,9 +801,9 @@ module v5_conv_stem16_tap4_snn_core #(
             if (datapath_result_valid) begin
                 serialize_active_q <= 1'b1;
                 serialize_lane_q <= '0;
-                serialize_position_q <= position_q;
+                serialize_position_q <= result_position_q;
                 output_wr_valid <= 1'b1;
-                output_wr_addr <= position_q;
+                output_wr_addr <= result_position_q;
                 output_wr_data <= {48'd0, datapath_result_spike};
             end
 
@@ -862,7 +864,8 @@ module v5_conv_stem16_tap4_snn_core #(
                 end
 
                 S_WAIT_VECTOR: begin
-                    if (datapath_result_valid) begin
+                    if (datapath_accumulation_done) begin
+                        result_position_q <= position_q;
                         if ((output_row_q == last_output_row_q) &&
                             (output_col_q == OUT_W-1)) begin
                             state <= S_DRAIN_RESULTS;

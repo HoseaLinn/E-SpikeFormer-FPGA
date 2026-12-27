@@ -58,7 +58,7 @@ module v8_zcu102_linear_activation_provider #(
     wire out_space=!rsp_valid || rsp_ready;
     wire capture_space=!capture_valid || out_space;
     wire mem_space=!mem_valid || capture_space;
-    // R14: keep the 3x3 geometry and reset/admission logic off BRAM
+    // Keep the 3x3 geometry and reset/admission logic off BRAM
     // ADDR/EN pins. A command holds the epoch, address and lane rotation
     // until the memory stage advances, including arbitrary output stalls.
     logic cmd_valid;
@@ -331,9 +331,9 @@ module v8_zcu102_parallel_linear_endpoint #(
     input tri0 stage_begin_depthwise,
     input tri0 [OUTPUT_W-1:0] stage_begin_output_base,
     input logic stage_weight_valid,output wire stage_weight_ready,
-    input logic [63:0] stage_weight_data,input logic stage_weight_last,
+    input logic [127:0] stage_weight_data,input logic stage_weight_last,
     input logic stage_bias_valid,output wire stage_bias_ready,
-    input logic [63:0] stage_bias_data,input logic stage_bias_last,
+    input logic [127:0] stage_bias_data,input logic stage_bias_last,
     output logic stage_done,stage_active,staged_ready,
     input logic activate_valid,
     input tri0 use_unowned_activate_block,
@@ -371,7 +371,7 @@ module v8_zcu102_parallel_linear_endpoint #(
     logic active_bank,active_valid,local_fault; (* max_fanout=12 *) logic stage_bank;
     logic [5:0] stage_groups,active_groups,stage_ddr_groups;
     logic [4:0] stage_outputs,bias_pair; (* max_fanout=12 *) logic [5:0] write_group; (* max_fanout=12 *) logic [4:0] write_pe;
-    logic stage_dw_q,active_dw_q,stage_large_q,active_large_q,active_unconsumed_q;
+    logic stage_dw_q,active_dw_q;
     logic [OUTPUT_W-1:0] stage_dw_base_q;
     logic [4:0] stage_dw_blk0_q;
     logic [TILE_TAG_W-1:0] stage_tag,active_tag;
@@ -453,10 +453,7 @@ module v8_zcu102_parallel_linear_endpoint #(
     wire retire_quad=result_fire&&(output_lane==SPATIAL_LANES-1 ||
         (clipped_tail && result_position==positions_m1));
     assign fault=local_fault||decoder_fault||(|math_fault);
-    wire large_tile_block = (STATIC_SHARED_ARRAY != 0) &&
-        (active_large_q || (stage_begin_group_count > GROUP_W'(32))) &&
-        (active_unconsumed_q || busy || response_pipe_valid || math_valid || (reservations != 0));
-    assign stage_begin_ready=local_active_ok&&!fault&&!stage_active&&!staged_ready&&!large_tile_block;
+    assign stage_begin_ready=local_active_ok&&!fault&&!stage_active&&!staged_ready;
     assign stage_weight_ready=local_active_ok&&!fault&&stage_active&&!weights_done&&decoder_ready;
     assign stage_bias_ready=local_active_ok&&!fault&&stage_active&&!biases_done;
     assign activate_ready=local_active_ok&&!fault&&staged_ready&&!stage_done&&!busy&&!math_valid&&!response_pipe_valid&&reservations==0;
@@ -546,8 +543,8 @@ module v8_zcu102_parallel_linear_endpoint #(
                 end
                 always_ff @(posedge clk) if (pe_refill_en)
                     refill_payload_q <= ((STATIC_SHARED_ARRAY != 0) && stage_dw_q) ? dw_pe_rec : raw_pe_rec;
-                wire [5:0] row_wr_addr = ((STATIC_SHARED_ARRAY != 0) && stage_large_q) ? write_group : {stage_bank, write_group[4:0]};
-                wire [5:0] row_rd_addr = ((STATIC_SHARED_ARRAY != 0) && active_large_q) ? activation_rsp_group[5:0] : {active_bank, activation_rsp_group[4:0]};
+                wire [6:0] row_wr_addr = {stage_bank, write_group};
+                wire [6:0] row_rd_addr = {active_bank, activation_rsp_group[5:0]};
                 v8_zcu102_local_weight_row row(
                     .clk(clk),.rst_n(rst_n),.clear(clear),
                     .write_valid(pe_write_fire&&write_pe==pe),
@@ -560,9 +557,7 @@ module v8_zcu102_parallel_linear_endpoint #(
 `ifdef V5_SIM_ASSERTS
     initial if(SPATIAL_LANES<1 || SPATIAL_LANES>4)$fatal(1,"ZCU_SPATIAL_LANES_UNSUPPORTED");
                 always_ff @(posedge clk)if(rst_n&&!clear&&row.write_valid_q&&active_valid)begin
-                    if((STATIC_SHARED_ARRAY!=0)&&(stage_large_q||active_large_q))begin
-                        if(busy||response_pipe_valid||math_valid)$fatal(1,"ZCU_LOCAL_WEIGHT_LARGE_LIVE_OVERWRITE");
-                    end else if(row.write_address_q[5]==active_bank)
+                    if(row.write_address_q[6]==active_bank)
                         $fatal(1,"ZCU_LOCAL_WEIGHT_PENDING_LIVE_OVERWRITE");
                 end
 `endif
@@ -587,7 +582,7 @@ module v8_zcu102_parallel_linear_endpoint #(
             .out_position(math_out_position[p]),.out_mask(math_out_mask[p]),
             .out_acc(math_out_acc[p]),.fault(math_fault[p]));
     end
-    v8_zcu102_bitplane_decoder #(.OUTPUT_COPIES(WEIGHT_OUTPUT_COPIES)) decoder(
+    v13_tf_bitplane_decoder #(.OUTPUT_COPIES(WEIGHT_OUTPUT_COPIES)) decoder(
         .clk(clk),.rst_n(rst_n),.clear(clear),.start(begin_fire),
         .record_count(12'(stage_begin_group_count)*12'(stage_begin_output_count)),
         .s_valid(stage_weight_valid&&stage_active&&!weights_done),.s_ready(decoder_ready),
@@ -624,7 +619,7 @@ module v8_zcu102_parallel_linear_endpoint #(
             write_group<=0;write_pe<=0;bias_pair<=0;stage_records<=0;
             busy<=0;requests_done<=0;outstanding<=0;reservations<=0;output_lane<=0;math_valid<=0;response_pipe_valid<=0;response_pipe_nonzero_q<=0;
             stage_groups<=0;active_groups<=0;stage_ddr_groups<=0;
-            stage_dw_q<=0;active_dw_q<=0;stage_large_q<=0;active_large_q<=0;active_unconsumed_q<=0;
+            stage_dw_q<=0;active_dw_q<=0;
             stage_dw_base_q<=0;stage_dw_blk0_q<=0;
             use_mask<=0;mask_valid<=0;mask_first<=1;next_mask_valid<=0;masks_received<=0;
             active_group_mask<=0;remaining_mask<=0;merge_mask<=0;
@@ -644,7 +639,6 @@ module v8_zcu102_parallel_linear_endpoint #(
                 stage_dw_blk0_q<=stage_begin_output_base[9:5];
                 stage_ddr_groups<=stage_begin_group_count[5:0];
                 stage_groups<=eff_g_c;
-                stage_large_q<=(STATIC_SHARED_ARRAY != 0) && (eff_g_c > 6'd32);
                 stage_outputs<=stage_begin_output_count;stage_tag<=stage_begin_tile_tag;
                 weights_done<=0;biases_done<=0;write_group<=0;write_pe<=0;bias_pair<=0;stage_records<=0;
                 if(stage_begin_group_count==0||
@@ -661,14 +655,14 @@ module v8_zcu102_parallel_linear_endpoint #(
                 if(decoded_last)weights_done<=1;
             end
             if(bias_fire)begin
-                stage_bias[bias_pair*64+:64]<=stage_bias_data;bias_pair<=bias_pair+1'b1;
-                if(stage_bias_last!=(bias_pair==(stage_outputs>>1)-1'b1))local_fault<=1;
+                stage_bias[bias_pair*128+:128]<=stage_bias_data;bias_pair<=bias_pair+1'b1;
+                if(stage_bias_last!=(bias_pair==(stage_outputs>>2)-1'b1))local_fault<=1;
                 if(stage_bias_last)biases_done<=1;
             end
             if(stage_active&&weights_done&&biases_done)begin stage_active<=0;staged_ready<=1;stage_done<=1;end
             if(activate_fire)begin
                 active_bank<=stage_bank;active_groups<=stage_groups;active_tag<=stage_tag;
-                active_dw_q<=stage_dw_q;active_large_q<=stage_large_q;active_unconsumed_q<=1'b1;
+                active_dw_q<=stage_dw_q;
                 for(integer p=0;p<24;p++)active_mask[p]<=p<stage_outputs;
                 for(integer g=0;g<24;g++)active_group_mask[g]<=g<stage_groups;
                 active_valid<=1;staged_ready<=0;copy_done<=1;
@@ -729,14 +723,14 @@ module v8_zcu102_parallel_linear_endpoint #(
             end
             if(result_fire)begin
                 output_lane<=retire_quad?2'd0:output_lane+1'b1;
-                if(result_position==positions_m1)begin busy<=0;done<=1;active_unconsumed_q<=1'b0;end
+                if(result_position==positions_m1)begin busy<=0;done<=1;end
             end
         end
     end
 `ifdef V5_SIM_ASSERTS
     initial if(SPATIAL_LANES<1 || SPATIAL_LANES>4)$fatal(1,"ZCU_SPATIAL_LANES_UNSUPPORTED");
     always_ff @(posedge clk)if(rst_n&&!clear)begin
-        if(pe_write_fire&&active_valid&&!((STATIC_SHARED_ARRAY!=0)&&(stage_large_q||active_large_q))&&stage_bank==active_bank)$fatal(1,"ZCU_PARALLEL_LIVE_WEIGHT_OVERWRITE");
+        if(pe_write_fire&&active_valid&&stage_bank==active_bank)$fatal(1,"ZCU_PARALLEL_LIVE_WEIGHT_OVERWRITE");
         if(reservations>12||outstanding>16)$fatal(1,"ZCU_PARALLEL_CREDIT_OVERFLOW");
         if(activate_fire&&((|math_out_valid)||outstanding!=0))$fatal(1,"ZCU_PARALLEL_SWITCH_BEFORE_DRAIN");
         if(response_fire&&(activation_rsp_position%SPATIAL_LANES)!=0)$fatal(1,"ZCU_PARALLEL_RESPONSE_GEOMETRY");
@@ -751,19 +745,19 @@ endmodule
 module v8_zcu102_local_weight_row(
     input logic clk,rst_n,clear,write_valid,
     input logic read_en_0,read_en_1,
-    input logic [5:0] write_address,read_address,
+    input logic [6:0] write_address,read_address,
     input logic [319:0] write_data,
     output logic [319:0] read_data
 );
-    // The 64x320 resident row moves from 368 RAMD64E LUTRAMs to a
+    // The 64x320 resident row maps from 368 RAMD64E LUTRAMs to a
     // shallow RAMB36x4 + RAMB18 SDP stripe.  The BRAM read latch replaces
     // read_address1_q and DOB_REG replaces the old fabric read_data register,
     // so the response-to-weight latency is unchanged.  The latch is enabled
     // by read_en_1 exactly when read_address1_q used to load; writes never hit
     // the active bank (ZCU_LOCAL_WEIGHT_PENDING_LIVE_OVERWRITE).
-    (* ram_style="block" *) logic [319:0] weight_mem[0:63];
+    (* ram_style="block" *) logic [319:0] weight_mem[0:127];
     (* keep="true",equivalent_register_removal="no",max_fanout=32,shreg_extract="no" *)
-    logic [5:0] read_address0_q = '0, write_address_q = '0;
+    logic [6:0] read_address0_q = '0, write_address_q = '0;
     (* keep="true",equivalent_register_removal="no",max_fanout=32 *) logic write_valid_q = 1'b0;
     logic [319:0] ram_q;
     always_ff @(posedge clk)begin

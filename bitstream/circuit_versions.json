@@ -5,13 +5,15 @@
       "bitstream": "bitstream/spikformer_zcu102_300mhz.bit",
       "xsa": "bitstream/spikformer_zcu102_300mhz.xsa",
       "hwh": "bitstream/spikformer_zcu102_300mhz.hwh",
-      "build_id": "0x26122611",
+      "signoff_dcp": "bitstream/spikformer_zcu102_300mhz_post_route.dcp",
+      "build_id": "0x26122721",
       "clock_mhz": 300.0,
       "transport": "eth",
-      "sha256": "76c628d0793cd79fa3b4c650431b40fe8d0629ff6e0ed86e943a3f8f0eeff59f",
-      "xsa_sha256": "58b593717ebfcf92ff6e27bc54d1f3eff96bbf2aec64c427528bc01e316cc0d3",
-      "hwh_sha256": "007591c3d6a818728565aab5a34e791224223b9be199e06a14089353a7656f51",
-      "description": "ZCU102 300.000 MHz Dual-HP Decoupled Dual-Engine (1,442 DSP, 352.97 FPS / 1,349.44 GOPS, 144.01 GOPS/W, WNS=+0.062 ns)"
+      "sha256": "fd7ee250a1f871fceb0da2ee003a22d9db5f427f77ff597e212071bdf4423feb",
+      "xsa_sha256": "6898dfd425d58d704109246357dab77d6ed384eea51f5d6dc909481645b83b5f",
+      "hwh_sha256": "7768c92e9c94adf56efd22e9370f2685039c77b779e0f65e83f1f1f673ad8bc7",
+      "signoff_dcp_sha256": "96253866f5bcbb9d6538785f1e950955ff46331e352af856d8ab5974eeee220f",
+      "description": "Balanced dual-HP decoupled dual engines (1,442 DSPs, 128-bit HP1 TF stream), ZCU102 300.000 MHz (WNS=+0.004 ns, WHS=+0.010 ns, WPWS=+0.167 ns), 408.34 FPS / 1,561.12 GOPS, 10.15 W PL, 153.76 GOPS/W, 1.08 GOPS/DSP"
     }
   }
 }

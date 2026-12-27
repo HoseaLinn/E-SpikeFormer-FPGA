@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import queue
 import random
 import shutil
 import socket
@@ -47,6 +48,34 @@ SPK_RESULTS_DDR_ADDR = 0x0F010000
 SPK_CUMHITS_DDR_ADDR = 0x0F0C0000
 SPK_LABELS_DDR_ADDR = 0x0F110000
 SPK_IMGCYC64_DDR_ADDR = 0x0F140000
+SPK_PWR_TELEM_DDR_ADDR = 0x0F1B0000
+
+SPK_PWR_MAGIC = 0x50575231  # "PWR1"
+SPK_PWR_HDR_FMT = "<12I2i2I"
+SPK_PWR_HDR_SIZE = struct.calcsize(SPK_PWR_HDR_FMT)  # 64 bytes
+SPK_PWR_REC_FMT = "<4IQ6I18h18H2I"
+SPK_PWR_REC_SIZE = struct.calcsize(SPK_PWR_REC_FMT)  # 128 bytes
+
+INA226_RAILS: list[tuple[str, str, int]] = [
+    ("VCCPSINTFP", "PS", 5000),
+    ("VCCPSINTLP", "PS", 5000),
+    ("VCCPSAUX", "PS", 5000),
+    ("VCCPSPLL", "PS", 5000),
+    ("MGTRAVCC", "PS", 5000),
+    ("MGTRAVTT", "PS", 5000),
+    ("VCCO_PSDDR_504", "PS", 5000),
+    ("VCCOPS", "PS", 5000),
+    ("VCCOPS3", "PS", 5000),
+    ("VCCPSDDRPLL", "PS", 5000),
+    ("VCCINT", "PL", 2000),
+    ("VCCBRAM", "PL", 5000),
+    ("VCCAUX", "PL", 5000),
+    ("VCC1V2", "PL", 5000),
+    ("VCC3V3", "BOARD", 5000),
+    ("VADJ_FMC", "PL", 5000),
+    ("MGTAVCC", "PL", 5000),
+    ("MGTAVTT", "PL", 5000),
+]
 
 STATUS_ACK_FMT = "<IHHIIIIII5IIIIIIQII"
 STATUS_ACK_SIZE = struct.calcsize(STATUS_ACK_FMT)  # 88 bytes
@@ -59,6 +88,7 @@ MODEL_PAYLOADS: list[tuple[str, int, int]] = [
     ("tf_weight.bin", 0x20200000, 6168960),
     ("tf_bias.bin", 0x20800000, 83616),
     ("bpc.bin", 0x24000000, 13642056),
+    ("tf_stream.bin", 0x25000000, 4246128),
 ]
 
 DEFAULT_DATASET_ROOTS: list[Path] = []
@@ -98,6 +128,154 @@ class BoardStatusAck:
     latest_pl_cycles: int
     fw_elapsed_ms: int
     link_speed_mbps: int
+
+
+@dataclass
+class PowerTelemHeader:
+    magic: int
+    version: int
+    max_records: int
+    count: int
+    i2c_ok_reads: int
+    i2c_err_reads: int
+    ina_cfg_ok_mask: int
+    sample_period_ms: int
+    latest_pl7_mw: int
+    latest_vccint_mw: int
+    latest_ps10_mw: int
+    latest_all18_mw: int
+    latest_pl_temp_mc: int
+    latest_ps_temp_mc: int
+    latest_elapsed_ms: int
+    total_sweeps: int
+
+
+def sysmon_raw_to_celsius(raw16: int) -> float:
+    """Official Xilinx ZynqMP XSysMonPsu_RawToTemperature_OnChip formula (UG580 / xsysmonpsu.h)."""
+    return (((raw16 & 0xFFFF) / 65536.0) / 0.00196342531) - 280.2309
+
+
+def parse_pwr_hdr(data: bytes) -> PowerTelemHeader | None:
+    if len(data) < SPK_PWR_HDR_SIZE:
+        return None
+    f = struct.unpack(SPK_PWR_HDR_FMT, data[:SPK_PWR_HDR_SIZE])
+    if f[0] != SPK_PWR_MAGIC:
+        return None
+    return PowerTelemHeader(
+        magic=f[0],
+        version=f[1],
+        max_records=f[2],
+        count=f[3],
+        i2c_ok_reads=f[4],
+        i2c_err_reads=f[5],
+        ina_cfg_ok_mask=f[6],
+        sample_period_ms=f[7],
+        latest_pl7_mw=f[8],
+        latest_vccint_mw=f[9],
+        latest_ps10_mw=f[10],
+        latest_all18_mw=f[11],
+        latest_pl_temp_mc=f[12],
+        latest_ps_temp_mc=f[13],
+        latest_elapsed_ms=f[14],
+        total_sweeps=f[15],
+    )
+
+
+def parse_pwr_records(rec_bytes: bytes) -> list[dict]:
+    """Decode packed 128-byte firmware INA226 + SYSMON records with full IEEE-754 float precision."""
+    n = len(rec_bytes) // SPK_PWR_REC_SIZE
+    out: list[dict] = []
+    for idx in range(n):
+        chunk = rec_bytes[idx * SPK_PWR_REC_SIZE : (idx + 1) * SPK_PWR_REC_SIZE]
+        f = struct.unpack(SPK_PWR_REC_FMT, chunk)
+        elapsed_ms = f[0]
+        popped_images = f[1]
+        write_seq = f[2]
+        pl_state = f[3]
+        pl_cycles = f[4]
+        starve_cycles = f[5]
+        result_bp_cycles = f[6]
+        pl_temp_raw = f[7]
+        ps_temp_raw = f[8]
+        i2c_err_mask = f[9]
+        sweep_start_ms = f[10]
+        shunt_raw = f[11:29]
+        bus_raw = f[29:47]
+        fw_pl7_mw = f[47]
+        fw_ps10_mw = f[48]
+
+        rails_w: dict[str, float] = {}
+        rails_v: dict[str, float] = {}
+        rails_a: dict[str, float] = {}
+        pl7_w = 0.0
+        ps10_w = 0.0
+        board_w = 0.0
+        all18_w = 0.0
+        vccint_w = 0.0
+
+        for r_i, (r_name, r_dom, r_shunt_uohm) in enumerate(INA226_RAILS):
+            if (i2c_err_mask >> r_i) & 1:
+                v_bus = 0.0
+                curr_a = 0.0
+                w = 0.0
+            else:
+                v_sh_uv = float(shunt_raw[r_i]) * 2.5
+                v_bus = float(bus_raw[r_i]) * 0.00125
+                curr_a = max(0.0, v_sh_uv / float(r_shunt_uohm))
+                w = v_bus * curr_a
+            rails_v[r_name] = v_bus
+            rails_a[r_name] = curr_a
+            rails_w[r_name] = w
+            all18_w += w
+            if r_dom == "PL":
+                pl7_w += w
+            elif r_dom == "PS":
+                ps10_w += w
+            else:
+                board_w += w
+            if r_name == "VCCINT":
+                vccint_w = w
+
+        out.append({
+            "idx": idx,
+            "sweep_start_ms": sweep_start_ms,
+            "elapsed_ms": elapsed_ms,
+            "popped_images": popped_images,
+            "write_seq": write_seq,
+            "pl_state": pl_state,
+            "pl_cycles": pl_cycles,
+            "starve_cycles": starve_cycles,
+            "result_bp_cycles": result_bp_cycles,
+            "pl_temp_raw": pl_temp_raw,
+            "ps_temp_raw": ps_temp_raw,
+            "pl_temp_c": sysmon_raw_to_celsius(pl_temp_raw),
+            "ps_temp_c": sysmon_raw_to_celsius(ps_temp_raw),
+            "i2c_err_mask": i2c_err_mask,
+            "pl7_w": pl7_w,
+            "vccint_w": vccint_w,
+            "ps10_w": ps10_w,
+            "pspl17_w": ps10_w + pl7_w,
+            "board_3v3_w": board_w,
+            "all18_w": all18_w,
+            "fw_pl7_mw": fw_pl7_mw,
+            "fw_ps10_mw": fw_ps10_mw,
+            "rails_w": rails_w,
+            "rails_v": rails_v,
+            "rails_a": rails_a,
+        })
+    return out
+
+
+class CyclingDatasetView:
+    """Modulo-wrapping dataset view for continuous multi-pass thermal preheat."""
+
+    def __init__(self, base: PackedDatasetReader) -> None:
+        self._base = base
+        self.total_images = base.total_images
+        self.root_desc = base.root_desc
+
+    def get_image_view(self, img_idx: int) -> memoryview:
+        return self._base.get_image_view(img_idx % self._base.total_images)
 
 
 def parse_status_ack(data: bytes) -> BoardStatusAck | None:
@@ -723,7 +901,7 @@ class SpikformerEthClient:
             _ = last_sent_idx
 
     def ensure_payloads_and_labels(self, payloads_dir: Path, host_labels: list[int], total_images: int) -> tuple[int, float]:
-        """Spot-check 7 model payloads in DDR and stream any cold payloads + ground-truth labels over 1GbE."""
+        """Spot-check 8 model payloads in DDR and stream any cold payloads + ground-truth labels over 1GbE."""
         t0 = time.perf_counter()
         staged_count = 0
         for fname, ddr_addr, exp_size in MODEL_PAYLOADS:
@@ -804,6 +982,23 @@ class SpikformerEthClient:
         (cyc64,) = struct.unpack("<Q", cyc_b)
         return hits, cyc64
 
+    def read_pwr_header(self) -> PowerTelemHeader | None:
+        """Read the live 64-byte INA226 + SYSMON telemetry header at 0x0F1B0000 (< 0.3 ms over 1GbE)."""
+        raw = self.read_ddr_bytes(SPK_PWR_TELEM_DDR_ADDR, SPK_PWR_HDR_SIZE)
+        return parse_pwr_hdr(raw)
+
+    def read_pwr_telemetry_blob(self) -> tuple[PowerTelemHeader | None, bytes, list[dict]]:
+        """Read back header + all committed 128-byte INA226 + SYSMON records over 1GbE."""
+        hdr_bytes = self.read_ddr_bytes(SPK_PWR_TELEM_DDR_ADDR, SPK_PWR_HDR_SIZE)
+        hdr = parse_pwr_hdr(hdr_bytes)
+        if hdr is None:
+            return None, hdr_bytes, []
+        n_recs = min(hdr.count, hdr.max_records)
+        if n_recs <= 0:
+            return hdr, hdr_bytes, []
+        rec_bytes = self.read_ddr_bytes(SPK_PWR_TELEM_DDR_ADDR + SPK_PWR_HDR_SIZE, n_recs * SPK_PWR_REC_SIZE)
+        return hdr, hdr_bytes + rec_bytes, parse_pwr_records(rec_bytes)
+
     def stream_dataset_continuous(
         self,
         dataset: PackedDatasetReader,
@@ -813,22 +1008,31 @@ class SpikformerEthClient:
         on_sweep_started: Callable[[BoardStatusAck], None],
         on_milestone: Callable[[int, int, int, BoardStatusAck], None],
     ) -> BoardStatusAck:
-        """Stream all `total_images` continuously into the 1024-slot DDR ring buffer with zero starvation."""
+        """Stream all `total_images` continuously into the 1024-slot DDR ring buffer with zero starvation.
+
+        Uses an async background packet-packer + 4 pure-sendto TX workers + dedicated Condition-driven RX thread
+        so Python GIL / Winsock sendto() overhead never throttles 1GbE (sustains ~588 img/s = ~945 Mbps payload).
+        """
         ack = self.hello_reset(total_images=total_images, prefill_images=prefill_images)
+        session_id = ack.session_id
 
         sweep_announced = False
         next_milestone = min(step_images, total_images)
         last_reported = 0
 
-        # Keep up to 896 images buffered ahead in the 1024-slot DDR ring (~3.7s hardware cushion!)
+        # Keep up to 896 images buffered ahead in the 1024-slot DDR ring (~2.2s cushion at 408 FPS!)
         max_ring_occupancy = RING_SLOTS - 128
-        # Continuous sliding window: up to 14 images (2,002 pkts < 2,048 RX BDs & < 32-image assembly window) in flight
+        # Continuous sliding window: 14 images (2,002 pkts < 2,048 RX BDs & < 32-image assembly window) in flight
         max_in_flight_images = 14
-        send_ahead_cursor = 0
-        now0 = time.perf_counter()
-        last_adv_t = now0
-        last_wr_seq = ack.write_seq
-        last_wr_adv_t = now0
+        n_tx_workers = 6
+
+        cond = threading.Condition()
+        latest = [ack]
+        stop_evt = threading.Event()
+        packed_q: queue.Queue = queue.Queue(maxsize=96)
+        tx_q: queue.Queue = queue.Queue()
+        acked_cache: dict[int, list[bytes]] = {}
+        packer_err: list[BaseException] = []
 
         def check_progress(cur_ack: BoardStatusAck) -> None:
             nonlocal sweep_announced, next_milestone, last_reported
@@ -850,126 +1054,189 @@ class SpikformerEthClient:
                 if rep_n == total_images:
                     break
 
-        while ack.state != 9:
-            prev_prog = (ack.write_seq, ack.popped_images)
-
-            # 1. If all images have already been accepted into DDR ring, poll completion cleanly
-            if ack.write_seq >= total_images:
-                time.sleep(0.02)
-                ack = self.query_status(retries=10, timeout_s=0.15)
-                check_progress(ack)
-                if (ack.write_seq, ack.popped_images) != prev_prog:
-                    last_adv_t = time.perf_counter()
-                elif (time.perf_counter() - last_adv_t) > 30.0:
-                    raise TimeoutError(
-                        f"Board tail drain timed out: popped={ack.popped_images}/{total_images}, status=0x{ack.pl_status:08x}"
+        def packer_loop() -> None:
+            pack = struct.pack
+            last_cid = IMG_CHUNKS_PER_IMAGE - 1
+            try:
+                for idx in range(total_images):
+                    if stop_evt.is_set():
+                        return
+                    mv = dataset.get_image_view(idx)
+                    pkts = [
+                        pack("<IHHIHH", SPK_UDP_MAGIC, CMD_IMG_CHUNK, IMG_CHUNK_STRIDE, idx, cid, 0)
+                        + bytes(mv[cid * IMG_CHUNK_STRIDE : (cid + 1) * IMG_CHUNK_STRIDE])
+                        for cid in range(last_cid)
+                    ]
+                    off = last_cid * IMG_CHUNK_STRIDE
+                    pkts.append(
+                        pack("<IHHIHH", SPK_UDP_MAGIC, CMD_IMG_CHUNK, IMG_LAST_CHUNK_BYTES, idx, last_cid, 1)
+                        + bytes(mv[off : off + IMG_LAST_CHUNK_BYTES])
                     )
-                continue
+                    while not stop_evt.is_set():
+                        try:
+                            packed_q.put((idx, pkts), timeout=0.05)
+                            break
+                        except queue.Full:
+                            continue
+            except BaseException as exc:
+                packer_err.append(exc)
+                stop_evt.set()
+                with cond:
+                    cond.notify_all()
 
-            # 2. If DDR ring buffer is near capacity (PC faster than PL 239.28 FPS!), pace cleanly while tracking progress
-            ring_occ = ack.write_seq - ack.popped_images
-            if ring_occ >= max_ring_occupancy:
-                time.sleep(0.012)
-                ack = self.query_status(retries=8, timeout_s=0.10)
-                check_progress(ack)
-                send_ahead_cursor = max(send_ahead_cursor, ack.write_seq)
-                if (ack.write_seq, ack.popped_images) != prev_prog:
-                    last_adv_t = time.perf_counter()
-                continue
-
-            # 3. Continuous non-stopping sliding-window pipeline + selective-repeat loss recovery
-            now_t = time.perf_counter()
-            in_flight_imgs = send_ahead_cursor - ack.write_seq
-
-            # Retransmit missing chunks of ack.write_seq only if write_seq stalled for >= 18 ms or window is full
-            if send_ahead_cursor > ack.write_seq and (
-                (now_t - last_wr_adv_t) >= 0.018 or in_flight_imgs >= max_in_flight_images
-            ):
-                # First wait up to 8 ms for in-flight ACKs before retransmitting
-                self.sock.settimeout(0.008)
+        def rx_loop() -> None:
+            self.sock.settimeout(0.005)
+            while not stop_evt.is_set():
                 try:
                     data, _ = self.sock.recvfrom(2048)
                     parsed = parse_status_ack(data)
-                    if parsed is not None:
-                        ack = parsed
-                    more = self._drain_pending_status()
-                    if more is not None:
-                        ack = more
+                    if parsed is not None and parsed.session_id == session_id:
+                        with cond:
+                            c = latest[0]
+                            if (
+                                (parsed.write_seq > c.write_seq)
+                                or (parsed.popped_images > c.popped_images)
+                                or (parsed.state > c.state)
+                                or (parsed.write_seq == c.write_seq and parsed.bmap0 != c.bmap0)
+                            ):
+                                latest[0] = parsed
+                                cond.notify_all()
                 except socket.timeout:
                     pass
+                except OSError:
+                    break
+
+        def tx_worker() -> None:
+            sendto = self.sock.sendto
+            target = self.target
+            last_cid = IMG_CHUNKS_PER_IMAGE - 1
+            while not stop_evt.is_set():
+                try:
+                    item = tx_q.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                pkts, mmask = item
+                if mmask is None:
+                    for p in pkts:
+                        sendto(p, target)
+                else:
+                    missing = [
+                        cid for cid in range(IMG_CHUNKS_PER_IMAGE) if ((mmask[cid >> 5] >> (cid & 31)) & 1) == 0
+                    ]
+                    if not missing:
+                        missing = [last_cid]
+                    for i_m, cid in enumerate(missing):
+                        if i_m == len(missing) - 1 and cid != last_cid:
+                            b = bytearray(pkts[cid])
+                            struct.pack_into("<H", b, 14, 1)
+                            sendto(b, target)
+                        else:
+                            sendto(pkts[cid], target)
+
+        pack_t = threading.Thread(target=packer_loop, daemon=True, name="spk_udp_pack")
+        rx_t = threading.Thread(target=rx_loop, daemon=True, name="spk_udp_rx")
+        tx_threads = [
+            threading.Thread(target=tx_worker, daemon=True, name=f"spk_udp_tx_{i}") for i in range(n_tx_workers)
+        ]
+        pack_t.start()
+        rx_t.start()
+        for wt in tx_threads:
+            wt.start()
+
+        send_ahead_cursor = 0
+        now0 = time.perf_counter()
+        last_adv_t = now0
+        last_wr_seq = ack.write_seq
+        last_pop_seq = ack.popped_images
+        last_wr_adv_t = now0
+        last_query_t = now0
+        query_pkt = struct.pack("<IHHI", SPK_UDP_MAGIC, CMD_QUERY_STATUS, 0, 0)
+
+        try:
+            while True:
+                if packer_err:
+                    raise packer_err[0]
+                with cond:
+                    ack = latest[0]
 
                 if ack.write_seq > last_wr_seq:
+                    for old_i in range(last_wr_seq, ack.write_seq):
+                        acked_cache.pop(old_i, None)
                     last_wr_seq = ack.write_seq
                     last_wr_adv_t = time.perf_counter()
-                elif send_ahead_cursor > ack.write_seq:
-                    img_mv = dataset.get_image_view(ack.write_seq)
-                    self._send_image_chunks(ack.write_seq, img_mv, missing_mask=ack.bmap0)
-                    self.sock.settimeout(0.015)
-                    try:
-                        data, _ = self.sock.recvfrom(2048)
-                        parsed = parse_status_ack(data)
-                        if parsed is not None:
-                            ack = parsed
-                        more = self._drain_pending_status()
-                        if more is not None:
-                            ack = more
-                    except socket.timeout:
-                        ack = self.query_status(retries=4, timeout_s=0.08)
-                    if ack.write_seq > last_wr_seq:
-                        last_wr_seq = ack.write_seq
-                        last_wr_adv_t = time.perf_counter()
-            else:
-                # Stream up to 8 fresh images concurrently across 4 GIL-releasing Winsock threads to saturate 1 Gbps!
+                    last_adv_t = last_wr_adv_t
+                if ack.popped_images > last_pop_seq:
+                    last_pop_seq = ack.popped_images
+                    last_adv_t = time.perf_counter()
+
+                check_progress(ack)
+                if ack.state == 9:
+                    break
+
                 window_cap = min(
                     total_images,
                     ack.write_seq + max_in_flight_images,
                     ack.popped_images + max_ring_occupancy,
                 )
-                burst_end = min(window_cap, send_ahead_cursor + 8)
-                burst_count = burst_end - send_ahead_cursor
-                if burst_count == 1:
-                    img_mv = dataset.get_image_view(send_ahead_cursor)
-                    self._send_image_chunks(send_ahead_cursor, img_mv, missing_mask=None)
-                    send_ahead_cursor = burst_end
-                elif burst_count > 1:
-                    # Slice memoryviews on main thread (triggers async SSD prefetch cleanly), transmit UDP in parallel
-                    batch_items = [(idx, dataset.get_image_view(idx)) for idx in range(send_ahead_cursor, burst_end)]
-                    futs = [self._tx_pool.submit(self._send_image_chunks, idx, mv, None) for idx, mv in batch_items]
-                    for f in futs:
-                        f.result()
-                    send_ahead_cursor = burst_end
-
-                more = self._drain_pending_status()
-                if more is not None:
-                    ack = more
-                    if ack.write_seq > last_wr_seq:
-                        last_wr_seq = ack.write_seq
-                        last_wr_adv_t = time.perf_counter()
-
-                if send_ahead_cursor >= total_images:
-                    self.sock.settimeout(0.012)
+                pushed = 0
+                while send_ahead_cursor < window_cap:
+                    if packer_err:
+                        raise packer_err[0]
                     try:
-                        data, _ = self.sock.recvfrom(2048)
-                        parsed = parse_status_ack(data)
-                        if parsed is not None:
-                            ack = parsed
-                    except socket.timeout:
-                        pass
+                        idx, pkts = packed_q.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    if idx != send_ahead_cursor:
+                        raise RuntimeError(f"Packer index mismatch: got {idx}, expected {send_ahead_cursor}")
+                    acked_cache[idx] = pkts
+                    tx_q.put((pkts, None))
+                    send_ahead_cursor += 1
+                    pushed += 1
 
-            more = self._drain_pending_status()
-            if more is not None:
-                ack = more
-            if ack.write_seq > last_wr_seq:
-                last_wr_seq = ack.write_seq
-                last_wr_adv_t = time.perf_counter()
+                if pushed == 0:
+                    with cond:
+                        c = latest[0]
+                        if (
+                            c.write_seq == ack.write_seq
+                            and c.popped_images == ack.popped_images
+                            and c.state == ack.state
+                            and not packer_err
+                        ):
+                            cond.wait(timeout=0.010)
+                        ack = latest[0]
+                    now_t = time.perf_counter()
+                    if (
+                        ack.write_seq == last_wr_seq
+                        and send_ahead_cursor > ack.write_seq
+                        and (now_t - last_wr_adv_t) >= 0.018
+                        and tx_q.empty()
+                    ):
+                        pkts = acked_cache.get(ack.write_seq)
+                        if pkts is not None:
+                            tx_q.put((pkts, ack.bmap0))
+                            last_wr_adv_t = now_t
+                    elif (
+                        ack.write_seq >= total_images or (ack.write_seq - ack.popped_images) >= max_ring_occupancy
+                    ) and (now_t - last_query_t) >= 0.015:
+                        self.sock.sendto(query_pkt, self.target)
+                        last_query_t = now_t
 
-            check_progress(ack)
-            if (ack.write_seq, ack.popped_images) != prev_prog:
-                last_adv_t = time.perf_counter()
-            elif (time.perf_counter() - last_adv_t) > 30.0:
-                raise TimeoutError(
-                    f"Gigabit Ethernet stream stalled for >30s: write_seq={ack.write_seq}, popped={ack.popped_images}"
-                )
+                    if (now_t - last_adv_t) > 30.0:
+                        raise TimeoutError(
+                            f"Gigabit Ethernet stream stalled for >30s: write_seq={ack.write_seq}, popped={ack.popped_images}, status=0x{ack.pl_status:08x}"
+                        )
+        finally:
+            stop_evt.set()
+            for _ in tx_threads:
+                tx_q.put(None)
+            for wt in tx_threads:
+                wt.join(timeout=1.5)
+            rx_t.join(timeout=1.5)
+            pack_t.join(timeout=1.5)
+            self.sock.settimeout(0.25)
+            self._drain_pending_status()
 
         check_progress(ack)
         return ack

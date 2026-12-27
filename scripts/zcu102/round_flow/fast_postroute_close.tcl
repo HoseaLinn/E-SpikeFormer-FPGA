@@ -2,7 +2,7 @@
 # connectivity, routing and DRC checks before a bitstream is generated.
 set flow_dir  [file normalize [file dirname [info script]]]
 set repo_root [file normalize [file join $flow_dir ../../..]]
-set round_tag [expr {[info exists ::env(SPK_ROUND_TAG)] ? $::env(SPK_ROUND_TAG) : "zcu102_300mhz"}]
+set round_tag [expr {[info exists ::env(SPK_ROUND_TAG)] ? $::env(SPK_ROUND_TAG) : "dual_f23"}]
 set output    [expr {[info exists ::env(SPK_OUT_DIR)]   ? $::env(SPK_OUT_DIR)   : "$repo_root/local_builds/$round_tag"}]
 set src_dcp   [expr {[info exists ::env(SPK_SRC_DCP)]   ? $::env(SPK_SRC_DCP)   : "$output/best_14eps_${round_tag}.dcp"}]
 set best_dcp  "$output/best_fast_closed_${round_tag}.dcp"
@@ -1025,7 +1025,7 @@ if {$ce_min_setup < 0.0 || $ce_min_hold < 0.0} {
 }
 
 set dsps [llength [get_cells -hierarchical -filter {REF_NAME == DSP48E2}]]
-# 744 Conv + 86 Stem + 504 Transformer + 96 FOUR12 attention + 12 aux = 1,442 DSP48E2.
+# Expected total DSP48E2 count for this architecture: 744 Conv + 86 Stem + 12 Conv-aux + 504 TF-linear + 96 FOUR12 attention = 1,442.
 set minimum_dsps 1430
 set maximum_dsps 1450
 if {$dsps > $maximum_dsps || $dsps < $minimum_dsps} {error "Unexpected DSP count: $dsps"}

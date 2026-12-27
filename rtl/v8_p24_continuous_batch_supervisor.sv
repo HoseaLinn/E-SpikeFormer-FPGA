@@ -94,6 +94,10 @@ module v8_p24_continuous_batch_supervisor #(
     output logic command_expect_result,
     output logic command_pair,
     output logic command_prestart_next,
+    // High while a FRONT command of image >= 1 is executing and the next image is already on chip.
+    // The pipeline starts the next Conv child after the hand-over and reports it here.
+    output logic front_prestart_permit,
+    input  logic front_prestart_fire,
     output logic command_next_context,
     output logic command_adopt_prestarted,
 
@@ -498,6 +502,11 @@ module v8_p24_continuous_batch_supervisor #(
         endcase
     end
 
+    always_ff @(posedge clk)
+        front_prestart_permit <= rst_n && !clear && !protocol_fault && early_prestart_enabled_c &&
+            phase_oh_q[B_CPH_FRONT] && state_oh_q[B_CBS_CMD_WAIT] && (image_index_q != 0) &&
+            has_next_image_c && next_image_load_completed_c && !prestart_issued_q && !front_prestart_fire;
+
     assign command_phase_legal_c =
         phase_oh_q[B_CPH_FRONT] || phase_oh_q[B_CPH_Q] ||
         phase_oh_q[B_CPH_K] || phase_oh_q[B_CPH_V] ||
@@ -883,6 +892,10 @@ module v8_p24_continuous_batch_supervisor #(
                     early_load_issue_q <= 1'b0;
                     early_load_outstanding_q <= 1'b1;
                 end
+            end
+            if (front_prestart_fire) begin
+                prestart_issued_q <= 1'b1;
+                early_prestart_commands <= early_prestart_commands + 32'd1;
             end
             if (command_fire_c && command_prestart_next) begin
                 prestart_issued_q <= 1'b1;

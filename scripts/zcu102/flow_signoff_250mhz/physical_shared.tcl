@@ -8,9 +8,8 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
  set full {zcu102_system_i/core/inst/u_top/u_pipeline/u_fullchain}
  set private "${full}/u_transformer_core/u_weighted_layer/g_private_linear.u_endpoint/g_quad.parallel_endpoint/"
  set shared "${full}/g_shared_compute.u_shared_compute_fabric/u_shared_staged_buffer/g_bitplane_stage.u_decoder/g_ring.decoder/"
- # Decoupled 1,442-DSP architecture: 2x252 hybrid Transformer DSPs + 4x186 Conv DSPs (+ 86 Stem + 96 FOUR12 attn + 12 aux)
- set hybrid 1
  set assist 1
+ set hybrid 1
  set lane_dsps 252
  set bram36 0
  set bram18 0
@@ -36,7 +35,7 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
    if {[regexp {^spatial_lane\[0\]\.weight_owner\.local_weight_bank\[([0-9]+)\][./]} $rel -> pe] && [string match RAM* $ref]} {
     if {$pe<0 || $pe>23} {error "Private weight PE outside 0..23"}
     if {$ref eq "RAMB36E2" || $ref eq "RAMB18E2"} {
-     # The 64x320 resident row is stored as a BRAM stripe when SPK_TF_BRAM_ROWS is set.
+     # The 64x320 resident row is a BRAM stripe when SPK_TF_BRAM_ROWS is set.
      if {![info exists ::env(SPK_TF_BRAM_ROWS)]} {error "Private payload must use distributed LUTRAM, not block RAM: $n/$ref"}
      if {$ref eq "RAMB36E2"} {incr bram36} else {incr bram18}
      dict incr row_lutram $pe; puts $f "weight_bram\t$pe\t$n\t$ref\t$loc"; continue
@@ -53,7 +52,7 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
     puts $f "private_dsp\t$lane\t$n\t$ref\t$loc"
    }
   }
-  # Vivado can lift the hybrid MAC arrays above the logical private endpoint.
+  # Vivado can lift the Transformer MAC arrays above the logical private endpoint.
   if {$hybrid && $ref eq "DSP48E2" && [regexp {^zcu102_system_i/core/spatial_lane\[([01])\]\.arithmetic/arithmetic/pair\[[0-9]+\]\.group8\[[0-3]\]\.lane\[(?:[4-7]\]\.hard|[23]\]\.assist)\.dsp/u_dsp48e1$} $n -> lane]} {
    dict incr dsp_private $lane
    if {$phase eq "post_route" && $loc eq {}} {error "Unplaced hybrid DSP: $n"}
@@ -87,19 +86,20 @@ proc zcu102_audit_decoder_replicas {output phase expected_mode private_lanes fro
  foreach domain {shared private} {foreach copy {0 1 2 3} {for {set bit 0} {$bit<320} {incr bit} {
   if {![dict exists $decoders "$domain/$copy/$bit"]} {error "Missing decoder bit $domain/$copy/$bit"}
  }}}
+ set r11 [expr {[info exists ::env(SPK_BUILD_ID)] && $::env(SPK_BUILD_ID)==0x26122001}]
  set groups {0 1 2 3}
  if {[dict size $dsp_shared]!=[llength $groups] || [dict size $dsp_private]!=2 || [dict size $row_lutram]!=24} {error "Incomplete native arithmetic/weight inventory: Conv=$dsp_shared TF=$dsp_private weights=[dict size $row_lutram]"}
  set shared_dsp_total 0; foreach group $groups {
   set gc [dict get $dsp_shared $group]
-  set expect 186
+  set expect [expr {($r11 || $hybrid) ? 186 : 192}]
   if {$gc!=$expect} {error "Conv DSP mismatched cluster $group, expected $expect got $gc"}
   incr shared_dsp_total $gc
  }
  foreach lane {0 1} {if {[dict get $dsp_private $lane]!=$lane_dsps} {error "Expected $lane_dsps DSP per private spatial lane"}}
  for {set pe 0} {$pe<24} {incr pe} {if {[dict get $row_lutram $pe]<1} {error "Private weight LUTRAM missing: $pe"}}
- set h [open [file join $frozen_root rtl v8_bitplane_axi_reader.sv] r];set code [read $h];close $h
- if {![regexp {parameter integer ZCU102_CACHE_BANKS\s*=\s*([0-9]+)} $code -> banks] || $banks<1 || $banks>96} {error "Missing explicit frozen cache geometry"}
- if {$cache_bram!=4*$banks} {error "Resident encoded cache missing or changed: $cache_bram expected=[expr {4*$banks}]"}
+ # Encoded-tile BRAM cache is replaced by the sequential 128-bit HP1 TF weight stream (0 cache BRAM).
+ set banks 0
+ if {$cache_bram!=0} {error "Unexpected resident encoded cache BRAM: $cache_bram (expected 0)"}
  set h [open [file join $output shared_native_counts_${phase}.txt] w]
  puts $h "shared_dsp=$shared_dsp_total\nprivate_dsp=[expr {2*$lane_dsps}]\nprivate_ramb36=$bram36\nprivate_ramb18=$bram18\ndecoder_ffs=2560\ndedicated_conv_primitives=0\nencoded_cache_bram=$cache_bram"
  close $h

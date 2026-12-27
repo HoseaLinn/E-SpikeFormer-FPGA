@@ -154,17 +154,11 @@ module v5_p24_dual_core_fullchain #(
     // Transformer compact weight/bias AXI read master.
     input  logic [63:0] transformer_weight_payload_base,
     input  logic [63:0] transformer_bias_payload_base,
-    output logic [AXI_ADDR_W-1:0] m_axi_araddr,
-    output logic [7:0] m_axi_arlen,
-    output logic [2:0] m_axi_arsize,
-    output logic [1:0] m_axi_arburst,
-    output logic m_axi_arvalid,
-    input  logic m_axi_arready,
-    input  logic [63:0] m_axi_rdata,
-    input  logic [1:0] m_axi_rresp,
-    input  logic m_axi_rvalid,
-    input  logic m_axi_rlast,
-    output logic m_axi_rready,
+    // Transformer weights in sequential execution order.
+    input  logic tf_stream_flush,
+    input  logic tf_stream_valid,
+    output logic tf_stream_ready,
+    input  logic [127:0] tf_stream_data,
 
     output logic result_valid,
     input  logic result_ready,
@@ -1102,7 +1096,7 @@ module v5_p24_dual_core_fullchain #(
                 .ENABLE_R8_ZERO_HOLD(ENABLE_R8_ZERO_HOLD),
                 .CLIENT1_ONLY(ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW),
                 .CLIENT0_ONLY((STATIC_SHARED_ARRAY != 0) && !(ENABLE_DEDICATED_CONV_REPLAY && !ENABLE_PAIRED_CONV_BORROW)),
-                .USE_ALL_ACTIVE_BRAM(1), // All 24 shared active rows in BRAM
+                .USE_ALL_ACTIVE_BRAM(1), // All 24 shared active rows in BRAM (vs 18 BRAM + 6 LUTRAM)
                 .DISABLE_WINOGRAD_DATAPATH(ENABLE_DEDICATED_TF_DIRECT_ONLY && !ENABLE_PAIRED_CONV_BORROW),
                 .ENABLE_DUAL_POSITION((ENABLE_CONV_DUAL_POSITION != 0) &&
                                       ((ENABLE_TF_PRIVATE_LINEAR == 0) ||
@@ -1668,12 +1662,8 @@ module v5_p24_dual_core_fullchain #(
         .compute_quiescent(transformer_core_quiescent),
         .private_linear_active(transformer_private_linear_active),
         .external_endpoint_fault(transformer_endpoint_fault),
-        .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen),
-        .m_axi_arsize(m_axi_arsize), .m_axi_arburst(m_axi_arburst),
-        .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
-        .m_axi_rdata(m_axi_rdata), .m_axi_rresp(m_axi_rresp),
-        .m_axi_rvalid(m_axi_rvalid), .m_axi_rlast(m_axi_rlast),
-        .m_axi_rready(m_axi_rready),
+        .tf_stream_flush(tf_stream_flush), .tf_stream_valid(tf_stream_valid),
+        .tf_stream_ready(tf_stream_ready), .tf_stream_data(tf_stream_data),
         .logit_valid(), .logit_ready(1'b1), .logit_index(),
         .logit_q6(), .top1_valid(transformer_top1_valid),
         .top1_index(transformer_top1_index),

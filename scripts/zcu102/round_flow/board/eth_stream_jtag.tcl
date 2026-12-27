@@ -394,6 +394,7 @@ proc run_measure_power {argv} {
         [list "$payloads/tf_weight.bin"   0x20200000 "TF_W"]   \
         [list "$payloads/tf_bias.bin"     0x20800000 "TF_B"]   \
         [list "$payloads/bpc.bin"         0x24000000 "BPC"]    \
+        [list "$payloads/tf_stream.bin"   0x25000000 "TF_STRM"] \
         [list "$payloads/campaign10.bin"  0x10000000 "CAMPAIGN10"] \
         [list "$sample80"                 0x11000000 "SAMPLE80"] \
     ]

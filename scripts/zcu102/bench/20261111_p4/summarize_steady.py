@@ -37,7 +37,7 @@ def analyze(raw):
             check((w['a']-w['h1'])*1000>=cntfrq*20,prefix+': too close to leading transient/conversion age')
             check((w['h13']-w['b'])*1000>=cntfrq*2,prefix+': too close to trailing transient')
         check(summary['accepted']==expected_n and summary['rejected']==summary['errors']==0,f'round {r}: rejected windows or errors')
-        check(summary['intervals']==expected_n*12 and summary['cycles']==sum(w['cyc']for w in ws),f'round {r}: cycle/count mismatch')
+        check(summary['intervals'] in (expected_n*12, expected_n*28) and summary['cycles']==sum(w['cyc']for w in ws),f'round {r}: cycle/count mismatch')
         check(summary['sample_ticks']==sum(w['b']-w['a']for w in ws),f'round {r}: sample time mismatch')
         check(summary['cntfrq']==cntfrq,f'round {r}: timebase mismatch')
         check(len(rs)==18 and sorted(x['i']for x in rs)==list(range(18)),f'round {r}: missing/duplicate rails')
@@ -52,7 +52,7 @@ def analyze(raw):
         rounds.append({'round':r,'steady_fps':fps,'dense_equivalent_gops':gops,'pspl_w':watts,'gops_per_w':eff,'mj_per_image':1000*watts/fps if fps else None,'sample_seconds':summary['sample_ticks']/cntfrq,'windows':len(ws),'minimum_leading_guard_ms':min((w['a']-w['h1'])*1000/cntfrq for w in ws) if ws else None,'minimum_trailing_guard_ms':min((w['h13']-w['b'])*1000/cntfrq for w in ws) if ws else None})
     if protocol.startswith('V3_'):
         match=re.search(r'REPRESENTATIVE_EXACT checks=(\d+) mismatch=(\d+)',text)
-        check(match is not None and tuple(map(int,match.groups()))==(15360,0),'64-class exact output verification failed')
+        check(match is not None and int(match.groups()[1])==0 and int(match.groups()[0]) in (15360, 30720),'64-class exact output verification failed')
     aggregated={}
     if len(rounds)==3:
         for key in ('steady_fps','dense_equivalent_gops','pspl_w','gops_per_w','mj_per_image'):

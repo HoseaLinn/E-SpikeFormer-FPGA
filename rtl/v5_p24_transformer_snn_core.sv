@@ -154,17 +154,11 @@ module v5_p24_transformer_snn_core #(
     output logic external_endpoint_fault,
 
     // Compact transformer weight/bias AXI4 read master.
-    output logic [AXI_ADDR_W-1:0] m_axi_araddr,
-    output logic [7:0] m_axi_arlen,
-    output logic [2:0] m_axi_arsize,
-    output logic [1:0] m_axi_arburst,
-    output logic m_axi_arvalid,
-    input  logic m_axi_arready,
-    input  logic [63:0] m_axi_rdata,
-    input  logic [1:0] m_axi_rresp,
-    input  logic m_axi_rvalid,
-    input  logic m_axi_rlast,
-    output logic m_axi_rready,
+    // Transformer weights in sequential execution order.
+    input  logic tf_stream_flush,
+    input  logic tf_stream_valid,
+    output logic tf_stream_ready,
+    input  logic [127:0] tf_stream_data,
 
     // Ordered head stream plus board-friendly Top-1/Top-5 result boundary.
     output logic logit_valid,
@@ -1799,12 +1793,8 @@ module v5_p24_transformer_snn_core #(
         .resident_refcount_loads(), .resident_refcount_decrements(),
         .resident_final_release_certificates(),
         .legacy_demand_ddr_requests(weighted_legacy_demand_ddr_requests),
-        .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen),
-        .m_axi_arsize(m_axi_arsize), .m_axi_arburst(m_axi_arburst),
-        .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
-        .m_axi_rdata(m_axi_rdata), .m_axi_rresp(m_axi_rresp),
-        .m_axi_rvalid(m_axi_rvalid), .m_axi_rlast(m_axi_rlast),
-        .m_axi_rready(m_axi_rready)
+        .tf_stream_flush(tf_stream_flush), .tf_stream_valid(tf_stream_valid),
+        .tf_stream_ready(tf_stream_ready), .tf_stream_data(tf_stream_data)
 `ifdef V5_SIM_ASSERTS
         , .sim_router_descriptor_ready_block(1'b0)
 `endif

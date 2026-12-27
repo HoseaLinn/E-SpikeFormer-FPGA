@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command launcher for ZCU102 E-SpikeFormer (300.000 MHz) Gigabit Ethernet image-streaming inference.
+"""One-command launcher for ZCU102 300.000 MHz (BUILD_ID=0x26122721) Gigabit Ethernet image-streaming inference.
 
 Usage examples:
   python run_eth.py --images 10 --skip-power     # Zero-dataset 10-image smoke test (uses built-in weights/campaign10.bin)

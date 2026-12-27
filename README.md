@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**A `300.000 MHz` E-SpikeFormer FPGA accelerator (`W10A3`, `5.106M` params) on Xilinx ZCU102 — `74.04%` ImageNet-1K Top-1 at `352.97 FPS` (`1,349.44 GOPS`), `144.01 GOPS/W`, and `0.94 GOPS/DSP`.**
+**A `300.000 MHz` E-SpikeFormer FPGA accelerator (`W10A3`, `5.106M` params) on Xilinx ZCU102 — `74.04%` ImageNet-1K Top-1 at `408.34 FPS` (`1,561.12 GOPS`), `153.76 GOPS/W`, and `1.08 GOPS/DSP`.**
 
 English · [中文](README.zh.md)
 
@@ -16,32 +16,34 @@ English · [中文](README.zh.md)
 
 | Metric | Value |
 |---|---|
-| **Board & Clock** | Xilinx ZCU102 (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** (`WNS = +0.062 ns`) |
-| **Resources** | **`1,442` DSP** · **`172,807` LUT** · **`235,501` FF** · **`689` BRAM** |
-| **ImageNet-1K (50k)** | **`74.04%` Top-1** (`37,020 / 50,000`, byte-exact Golden SHA-256) |
-| **Throughput** | **`352.97 FPS`** · **`1,349.44 GOPS`** · **`0.94 GOPS/DSP`** |
-| **Thermal-Equilibrium Power** | **PL `9.37 W`** (`60.7 °C` PL junction) · **PS `2.16 W`** |
-| **Energy Efficiency** | **`144.01 GOPS/W`** · **`26.55 mJ/img`** |
+| **Board & Clock** | Xilinx ZCU102 (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** (`WNS = +0.004 ns`, `WHS = +0.010 ns`, `WPWS = +0.167 ns`, `severe_drc = 0`) |
+| **Resources** | **`1,442` DSP** · **`168,790` LUT** · **`232,251` FF** · **`660.5` BRAM** (`519 RAMB36 + 283 RAMB18`) · **`33,409` CLB** |
+| **ImageNet-1K (50k)** | **`74.04%` Top-1** (`37,020 / 50,000`, 12 passes Golden SHA-256 all PASS) |
+| **Throughput** | **`408.34 FPS`** · **`1,561.12 GOPS`** · **`1.08 GOPS/DSP`** |
+| **Thermal-Equilibrium Power** | **PL `10.15 W`** (`62.0 °C` PL junction) · **PS `2.15 W`** |
+| **Energy Efficiency** | **`153.76 GOPS/W`** · **`24.86 mJ/img`** |
 
 ---
 
 ## Requirements
 
-* **Board**: **Xilinx ZCU102** (Rev 1.0 / 1.1, 4 GB DDR4), boot switches **`SW6[4:1] = 0000`** (JTAG mode; set `0101` for standalone SD boot), Micro-USB to **`J83` (USB-JTAG)**.
+* **Board**: **Xilinx ZCU102** (Rev 1.0 / 1.1, 4 GB DDR4), boot switches **`SW6[4:1] = 0000`** (JTAG mode), Micro-USB to **`J83` (USB-JTAG)**.
 * **Board Runs (`run_eth.py` / `run_sd.py`)**: **Python ≥ 3.9** + **Xilinx Vitis `2025.1`** (`xsct` on `PATH`, or set `XSCT_BIN=/path/to/xsct` / `XILINX_VITIS`).
   * **1GbE mode**: CAT5e/CAT6 cable directly connecting host wired NIC to ZCU102 **`J73` (RJ45)**.
   * **SD mode**: **FAT32** SD card (≥ 16 GB) in ZCU102 **`J100`**.
-* **Simulation / Rebuild**: **Xilinx Vivado `2025.1`** (`XILINX_VIVADO` / `VIVADO_BIN`), plus **Verilator ≥ 5.028** (Linux or Windows WSL) for fast Verilator simulation.
+* **Simulation / Rebuild / DCP Inspection**: **Xilinx Vivado `2025.1`** (`XILINX_VIVADO` / `VIVADO_BIN`), **Verilator ≥ 5.028** (Linux or Windows WSL) for fast RTL simulation, and **Git LFS** (`git lfs pull`) if downloading the signed post-route checkpoint (`bitstream/spikformer_zcu102_300mhz_post_route.dcp`).
 
 ---
 
 ## Dataset Setup
 
-All weights (`weights/`), 50,000 labels, and pre-built binaries (`bitstream/spikformer_zcu102_300mhz.bit`, `bitstream/BOOT.BIN`) are included in the repository.
+All weights (`weights/`, including `weights/tf_stream.bin`), 50,000 labels, and pre-built hardware deliverables (`bitstream/spikformer_zcu102_300mhz.bit`, `.xsa`, `.hwh`, `BOOT.BIN`, and LFS-tracked `_post_route.dcp`) are included in the repository.
 
 ```bash
 git clone https://github.com/HoseaLinn/E-SpikeFormer-FPGA.git
 cd E-SpikeFormer-FPGA
+# Optional: download the 177 MiB signed Vivado post-route checkpoint (.dcp)
+git lfs pull
 ```
 
 ### 1. Zero-Dataset Smoke Test (10 Built-In Images)
@@ -85,7 +87,7 @@ python scripts/dataset/pack_imagenet_val.py \
 Connect **USB-JTAG (`J83`)** and **RJ45 (`J73`)**, set `SW6[4:1] = 0000`, power on ZCU102, and run:
 
 ```bash
-python run_eth.py                        # Full 50,000-image stream + INA226 power report
+python run_eth.py                              # Full 50,000-image stream + INA226 power report
 python run_eth.py --images 5000 --skip-power   # Quick subset check
 ```
 
@@ -94,13 +96,16 @@ python run_eth.py --images 5000 --skip-power   # Quick subset check
   sudo ip addr add 192.168.102.1/24 dev <eth_iface> && sudo ip link set <eth_iface> up
   python3 run_eth.py --pc-ip 192.168.102.1 --board-ip 192.168.102.10
   ```
+* **Single-Bitstream 8-Mode Ablation**: Run all 8 scheduling × convolution modes (`P_WD`, `P_WS`, `P_DD`, `P_DS`, `S_WD`, `S_WS`, `S_DD`, `S_DS`) on the same signed bitstream via `python scripts/zcu102/round_flow/board/run_8mode_ablation_board.py --exp full8 --program` (or `--exp smoke8 --program`).
 
-### Mode 2: SD Card (`run_sd.py` / `BOOT.BIN`)
+### Mode 2: SD Card (`run_sd.py`)
 
-Copy the generated FAT32 SD tree (`BOOT.BIN`, `PAYLOAD/`, `IMAGES/`, `TOOLS/`) to a **FAT32** SD card and insert into **`J100`**:
+Copy the generated FAT32 SD tree (`BOOT.BIN`, `PAYLOAD/`, `IMAGES/`, `TOOLS/`) to a **FAT32** SD card, insert into **`J100`**, connect **USB-JTAG (`J83`)** with `SW6[4:1] = 0000`, and run:
 
-* **Via JTAG (live progress + power)**: `SW6[4:1] = 0000`, connect `J83`, run `python run_sd.py`.
-* **Standalone boot (no PC)**: Set `SW6[4:1] = 0101` and power on; predictions are written to `/RESULTS.TXT`.
+```bash
+python run_sd.py                               # Full 50,000-image SD evaluation + INA226 power report
+python run_sd.py --images 5000 --skip-power    # Quick subset check
+```
 
 ---
 
@@ -114,7 +119,7 @@ python sim/run_verilator.py --mode P_WD --images 5 --asserts --jobs 8
 python -B scripts/zcu102/round_flow/run_vivado_fullchain_xsim.py --images 10 --asserts
 
 # Full Vivado 2025.1 synthesis, place-and-route & 300 MHz bitstream rebuild
-python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag zcu102_300mhz --build-id 0x26122611 --build-only
+python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag zcu102_300mhz --build-id 0x26122721 --build-only
 ```
 
 ---

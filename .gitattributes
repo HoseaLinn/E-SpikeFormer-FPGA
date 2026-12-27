@@ -1,3 +1,6 @@
+# Signed Vivado post-route design checkpoints (>100 MB, tracked via Git LFS)
+*.dcp filter=lfs diff=lfs merge=lfs -text
+
 # FPGA and bare-metal deployment binaries
 *.bit binary
 *.bin binary
@@ -11,8 +14,10 @@
 *.py text eol=lf
 *.tcl text eol=lf
 *.sv text eol=lf
+*.svh text eol=lf
 *.v text eol=lf
 *.f text eol=lf
+*.csv text eol=lf
 *.xdc text eol=lf
 *.bd text eol=lf
 *.c text eol=lf

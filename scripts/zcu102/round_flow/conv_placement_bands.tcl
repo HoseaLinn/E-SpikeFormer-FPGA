@@ -1,5 +1,5 @@
-# Seed the four Conv groups (744 DSP48E2) for placement.
-proc spk_seed_conv_bands {} {
+# Seed the four Conv groups (744 DSP48E2) for 300.000 MHz placement.
+proc spk_seed_conv {} {
     if {[info exists ::env(SPK_LOCAL_G3_RAM)] && $::env(SPK_LOCAL_G3_RAM)} {
         set rows {}
         foreach c [get_cells -hier -filter {REF_NAME == RAMB18E2}] {
@@ -47,25 +47,13 @@ proc spk_seed_conv_bands {} {
         2 DSP48E2_X0Y98:DSP48E2_X8Y143
         3 DSP48E2_X8Y130:DSP48E2_X17Y167
     } {
-        if {$::env(SPK_CONV_BANDS) == 2} {
-            set extent [lindex {DSP48E2_X9Y110:DSP48E2_X17Y143
-                                DSP48E2_X0Y131:DSP48E2_X8Y167
-                                DSP48E2_X0Y103:DSP48E2_X8Y141
-                                DSP48E2_X9Y137:DSP48E2_X17Y167} $g]
-        }
-        if {$::env(SPK_CONV_BANDS) == 4} {
-            set extent [lindex {DSP48E2_X9Y96:DSP48E2_X17Y131
-                                DSP48E2_X0Y132:DSP48E2_X8Y167
-                                DSP48E2_X0Y96:DSP48E2_X8Y131
-                                DSP48E2_X9Y132:DSP48E2_X17Y167} $g]
-        }
         set cells [dict get $groups $g]
         if {[llength $cells]!=186} {error "Conv group $g count mismatch"}
         set block [create_pblock conv_seed_$g]
         resize_pblock $block -add $extent
-        set_property IS_SOFT [expr {$::env(SPK_CONV_BANDS) != 4}] $block
+        set_property IS_SOFT true $block
         add_cells_to_pblock $block $cells
-        puts "CONV_DSP_SEED group=$g count=[llength $cells] band=$extent soft=[get_property IS_SOFT $block]"
+        puts "CONV_DSP_SEED group=$g count=[llength $cells] band=$extent"
     }
 }
-spk_seed_conv_bands
+spk_seed_conv

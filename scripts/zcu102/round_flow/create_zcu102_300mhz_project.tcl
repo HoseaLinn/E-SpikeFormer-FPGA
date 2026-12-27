@@ -28,6 +28,9 @@ set rtl_sources [list \
     "$repo_root/rtl/v9_sat_event_lane.sv" \
     "$repo_root/rtl/v9_sat_attention_subsystem.sv" \
     "$repo_root/rtl/v10_axi_r_slice.sv" \
+    "$repo_root/rtl/v13_tf_bitplane_decoder.sv" \
+    "$repo_root/rtl/v13_tf_stream_port.sv" \
+    "$repo_root/rtl/v13_tf_stream_refill.sv" \
     "$repo_root/rtl/v10_raster_pair_feeder.sv" \
     "$repo_root/rtl/v5_p24_batch_result_postprocess.sv" \
     "$repo_root/rtl/v5_p24_batch_result_store_router.sv" \
@@ -102,13 +105,15 @@ foreach df [list \
         set_property is_enabled false $fobj
     }
 }
+update_compile_order -fileset sources_1
 
 set bd_dst_dir "$proj_dir/spikformer_zcu102.srcs/sources_1/bd/zcu102_system"
 file mkdir $bd_dst_dir
 file copy -force "$flow_dir/zcu102_system.bd" "$bd_dst_dir/zcu102_system.bd"
 set bd_file [read_bd "$bd_dst_dir/zcu102_system.bd"]
 open_bd_design $bd_file
-# Enforce the decoupled dual-engine BD parameters on every build, including a clean project.
+# The archived BD has legacy borrowing enabled. Override its
+# persisted parameters on every build, including a clean project.
 
 source "$flow_dir/dual_config.tcl"
 validate_bd_design -force

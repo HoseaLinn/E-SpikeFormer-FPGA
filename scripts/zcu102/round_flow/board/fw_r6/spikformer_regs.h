@@ -1,13 +1,7 @@
-/* spikformer_regs.h - ZCU102 300 MHz control-window ABI (v8 p24 shell).
+/* spikformer_regs.h - ZCU102 300 MHz control-window ABI (p24 shell + streaming ring).
  *
  * Control window: 0xA000_0000 .. 0xA000_0FFF (4 KiB), M_AXI_HPM0_FPD.
  * DDR window    : 0x0000_0000 .. 0x3FFF_FFFF via S_AXI_HP0_FPD.
- *
- * The shell never writes DDR: software loads dense-packed 3-bit images
- * (IMAGE_BYTES = 0x31000) plus the model payload regions, clears the shell,
- * sets F23_MASK = 31 (Conv F23 enabled, TF program-61 F23 disabled) and
- * TF_SUPPORT_SCOPE = 1, programs REG_IMAGE_BASE / campaign descriptors, then
- * writes CONTROL[2:0] = 3'b001 to start.
  */
 #ifndef SPIKFORMER_REGS_H
 #define SPIKFORMER_REGS_H
@@ -56,11 +50,24 @@
 #define SPK_REG_V8_RESULT_CYCLES_HI 0x104
 #define SPK_REG_HP0_GAPS           0x10C
 #define SPK_REG_HP0_BACKPRESSURE   0x110
+#define SPK_REG_V8_RESULT_BP       0x114
 #define SPK_REG_V8_F23_MAGIC       0x210
 #define SPK_REG_V8_F23_MASK        0x214
 #define SPK_REG_V8_F23_ACTIVE_MASK 0x218
 #define SPK_REG_TF_SUPPORT_SCOPE   0x22C
 #define SPK_REG_TF_SUPPORT_ACTIVE  0x230
+
+/* Streaming Ring-Buffer Campaign extension (0x240..0x258) */
+#define SPK_REG_STREAM_MAGIC            0x240
+#define SPK_REG_STREAM_CONFIG           0x244
+#define SPK_REG_STREAM_WRITE_SEQ        0x248
+#define SPK_REG_STREAM_PROGRESS         0x24C
+#define SPK_REG_STREAM_RESULT_INDEX     0x250
+#define SPK_REG_STREAM_STARVE_CYCLES    0x254
+#define SPK_REG_STREAM_ACCEPTED_RESULTS 0x258
+
+#define SPK_STREAM_MAGIC_VALUE          0x5354524Du /* "STRM" */
+#define SPK_STREAM_CFG(total, enable)   ((((unsigned)(total) & 0xFFFFu) << 16) | ((enable) ? 1u : 0u))
 
 /* CONTROL[2:0] command encodings. */
 #define SPK_CTRL_CMD_START         0x00000001u

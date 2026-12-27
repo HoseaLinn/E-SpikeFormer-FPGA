@@ -328,13 +328,29 @@ proc run_main {argv} {
     mwr -force 0xA0000000 2
     set g 0
     while {([rd_u32 0xA0000004] & 1) == 0 && $g < 100000} { incr g }
-    # Ensure ring-streaming shell is disabled for SD-card chunked batch campaigns
+    # Ensure streaming-ring shell is disabled for SD-card chunked batch campaigns
     catch {mwr -force 0xA0000244 0}
     catch {mwr -force 0xA0000248 0}
     mwr -force 0xA0000000 2
     set g 0
     while {([rd_u32 0xA0000004] & 1) == 0 && $g < 100000} { incr g }
     emit "SPK_EVENT phase=PL_VERIFIED version=[hex32 $ver] build=[hex32 $active_build] pl0=[hex32 $pl0] iopll=[hex32 $iopll]"
+
+    # Stage 128-bit sequential TF weight stream (tf_stream.bin @ 0x25000000) for HP1 port
+    set tfs_path "$payloads/tf_stream.bin"
+    if {[file isfile $tfs_path]} {
+        set tfs_sz [file size $tfs_path]
+        set tfs_mid [expr {($tfs_sz / 8) * 4}]
+        targets -set -nocase -filter {name =~ "PSU*"}
+        if {[rd_u32 0x25000000] != [file_u32 $tfs_path 0] ||
+            [rd_u32 [expr {0x25000000 + $tfs_mid}]] != [file_u32 $tfs_path $tfs_mid] ||
+            [rd_u32 [expr {0x25000000 + $tfs_sz - 4}]] != [file_u32 $tfs_path [expr {$tfs_sz - 4}]]} {
+            # TF_STRM_SD_STAGE
+            targets -set -nocase -filter {name =~ "*A53*0*"}
+            dow -data $tfs_path 0x25000000
+            targets -set -nocase -filter {name =~ "PSU*"}
+        }
+    }
 
     # Step 4: Reset Cortex-A53 #0 cleanly, stage JTAG override block, download spikformer_sd.elf, verify & launch
     spk_reset_a53_0
@@ -521,6 +537,7 @@ proc run_main {argv} {
             [list "$payloads/tf_weight.bin"   0x20200000 "TF_W"]   \
             [list "$payloads/tf_bias.bin"     0x20800000 "TF_B"]   \
             [list "$payloads/bpc.bin"         0x24000000 "BPC"]    \
+        [list "$payloads/tf_stream.bin"   0x25000000 "TF_STRM"] \
             [list "$payloads/campaign10.bin"  0x10000000 "CAMPAIGN10"] \
             [list "$sample80"                 0x11000000 "SAMPLE80"] \
         ]

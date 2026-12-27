@@ -53,11 +53,11 @@ module v5_p24_transformer_external_weight_streamer #(
     output logic [TILE_TAG_W-1:0] stage_begin_tile_tag,
     output logic stage_weight_valid,
     input  logic stage_weight_ready,
-    output logic [63:0] stage_weight_data,
+    output logic [127:0] stage_weight_data,
     output logic stage_weight_last,
     output logic stage_bias_valid,
     input  logic stage_bias_ready,
-    output logic [63:0] stage_bias_data,
+    output logic [127:0] stage_bias_data,
     output logic stage_bias_last,
     input  logic stage_done,
     input  logic stage_active,
@@ -103,17 +103,11 @@ module v5_p24_transformer_external_weight_streamer #(
     output logic [63:0] reader_bursts_issued,
     output logic [63:0] reader_beats_forwarded,
 
-    output logic [AXI_ADDR_W-1:0] m_axi_araddr,
-    output logic [7:0] m_axi_arlen,
-    output logic [2:0] m_axi_arsize,
-    output logic [1:0] m_axi_arburst,
-    output logic m_axi_arvalid,
-    input  logic m_axi_arready,
-    input  logic [63:0] m_axi_rdata,
-    input  logic [1:0] m_axi_rresp,
-    input  logic m_axi_rvalid,
-    input  logic m_axi_rlast,
-    output logic m_axi_rready
+    // Transformer weights in sequential execution order.
+    input  logic tf_stream_flush,
+    input  logic tf_stream_valid,
+    output logic tf_stream_ready,
+    input  logic [127:0] tf_stream_data
 );
     logic [1:0] descriptor_count_q;
     logic [63:0] weight_addr_q0, weight_addr_q1;
@@ -348,57 +342,32 @@ module v5_p24_transformer_external_weight_streamer #(
         end
     end
 
-    v5_p24_compact_weight_refill_frontend #(
-        .PE_COUNT(PE_COUNT), .LANES(LANES), .BW_W(BW_W),
-        .MAX_GROUPS(MAX_GROUPS), .AXI_ADDR_W(AXI_ADDR_W),
-        .MAX_BURST_BEATS(MAX_BURST_BEATS), .COUNT_W(COUNT_W),
-        .MAX_OUTSTANDING_BURSTS(MAX_OUTSTANDING_BURSTS),
-        .TILE_TAG_W(TILE_TAG_W)
-    ) u_refill_frontend (
+    logic [127:0] refill_data;
+    v13_tf_stream_refill #(
+        .GROUP_COUNT_W(GROUP_COUNT_W), .OUTPUT_COUNT_W(OUTPUT_COUNT_W), .TILE_TAG_W(TILE_TAG_W)
+    ) u_refill (
         .clk(clk), .rst_n(rst_n), .clear(clear),
-        .refill_begin_valid(frontend_begin_valid),
-        .refill_begin_ready(frontend_begin_ready),
-        .refill_weight_addr(weight_addr_q0),
-        .refill_bias_addr(bias_addr_q0),
-        .refill_group_count(group_count_q0),
-        .refill_output_count(output_count_q0),
-        .refill_tile_tag(tile_tag_q0),
-        .refill_active(refill_active), .refill_done(frontend_done),
-        .refill_phase(unused_refill_phase),
-        .current_weight_beats(unused_weight_beats),
-        .current_bias_beats(unused_bias_beats),
-        .stage_begin_valid(stage_begin_valid),
-        .stage_begin_ready(stage_begin_ready),
+        .begin_valid(frontend_begin_valid), .begin_ready(frontend_begin_ready),
+        .begin_weight_addr(weight_addr_q0[31:0]),
+        .begin_group_count(group_count_q0), .begin_output_count(output_count_q0), .begin_tile_tag(tile_tag_q0),
+        .active(refill_active), .done(frontend_done), .fault(frontend_fault),
+        .s_flush(tf_stream_flush), .s_valid(tf_stream_valid), .s_ready(tf_stream_ready), .s_data(tf_stream_data),
+        .stage_begin_valid(stage_begin_valid), .stage_begin_ready(stage_begin_ready),
         .stage_begin_group_count(stage_begin_group_count),
         .stage_begin_output_count(stage_begin_output_count),
         .stage_begin_tile_tag(stage_begin_tile_tag),
-        .stage_weight_valid(stage_weight_valid),
-        .stage_weight_ready(stage_weight_ready),
-        .stage_weight_data(stage_weight_data),
+        .stage_weight_valid(stage_weight_valid), .stage_weight_ready(stage_weight_ready),
         .stage_weight_last(stage_weight_last),
-        .stage_bias_valid(stage_bias_valid),
-        .stage_bias_ready(stage_bias_ready),
-        .stage_bias_data(stage_bias_data),
-        .stage_bias_last(stage_bias_last),
+        .stage_bias_valid(stage_bias_valid), .stage_bias_ready(stage_bias_ready),
+        .stage_bias_last(stage_bias_last), .stage_data(refill_data),
         .stage_done(stage_done), .staged_ready(staged_ready),
-        .stage_protocol_fault(1'b0),
-        .fault(frontend_fault), .reader_fault(reader_fault),
-        .refills_accepted(unused64[0]),
-        .refills_completed(refills_completed),
-        .weight_commands_completed(unused64[1]),
-        .bias_commands_completed(unused64[2]),
-        .reader_commands_accepted(reader_commands_accepted),
-        .reader_bursts_issued(reader_bursts_issued),
-        .reader_beats_forwarded(reader_beats_forwarded),
-        .reader_output_backpressure_cycles(unused64[3]),
-        .reader_descriptor_plan_cycles(unused64[4]),
-        .m_axi_araddr(m_axi_araddr), .m_axi_arlen(m_axi_arlen),
-        .m_axi_arsize(m_axi_arsize), .m_axi_arburst(m_axi_arburst),
-        .m_axi_arvalid(m_axi_arvalid), .m_axi_arready(m_axi_arready),
-        .m_axi_rdata(m_axi_rdata), .m_axi_rresp(m_axi_rresp),
-        .m_axi_rvalid(m_axi_rvalid), .m_axi_rlast(m_axi_rlast),
-        .m_axi_rready(m_axi_rready)
+        .tiles_loaded(refills_completed), .words_loaded(reader_beats_forwarded)
     );
+    assign stage_weight_data = refill_data;
+    assign stage_bias_data = refill_data;
+    assign reader_fault = frontend_fault;
+    assign reader_commands_accepted = refills_completed;
+    assign reader_bursts_issued = '0;
 
 `ifdef V5_SIM_ASSERTS
     // synthesis translate_off

@@ -49,6 +49,7 @@ SD_PAYLOAD_MAP = [
     ("tf_weight.bin", "TF_W.BIN"),
     ("tf_bias.bin", "TF_B.BIN"),
     ("bpc.bin", "BPC.BIN"),
+    ("tf_stream.bin", "TF_STRM.BIN"),
 ]
 
 

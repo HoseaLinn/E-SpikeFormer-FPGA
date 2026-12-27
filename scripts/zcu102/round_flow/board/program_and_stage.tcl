@@ -32,8 +32,8 @@ proc file_u32 {path offset} {
 connect
 configparams force-mem-accesses 1
 
-# If the board sits in SD boot mode (BOOT_MODE_POR=0xE) without a usable boot image, the
-# BootROM's failing SD boot can wedge the DAP AXI-AP. Recover with rst -system, then force JTAG boot via
+# When the board sits in SD boot mode (BOOT_MODE_POR=0xE) without a boot image, after POR / rst -system the
+# BootROM's failing SD boot eventually wedges the DAP AXI-AP. Recover with rst -system, then immediately force JTAG boot via
 # BOOT_MODE_USER (0x100, survives a system reset) and reset again so the PS idles cleanly; DDR is brought up by the FSBL below.
 proc spk_sel_psu {} {
     catch {targets}
@@ -185,6 +185,7 @@ set regions [list \
     [list "$payloads/tf_weight.bin"   0x20200000 "TF_W"]   \
     [list "$payloads/tf_bias.bin"     0x20800000 "TF_B"]   \
     [list "$payloads/bpc.bin"         0x24000000 "BPC"]    \
+        [list "$payloads/tf_stream.bin"   0x25000000 "TF_STRM"] \
     [list "$payloads/campaign10.bin"  0x10000000 "CAMPAIGN10"] \
     [list "$sample80"                 0x11000000 "SAMPLE80"] \
 ]

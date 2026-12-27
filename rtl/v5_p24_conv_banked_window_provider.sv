@@ -764,7 +764,7 @@ module v5_p24_conv_banked_window_provider #(
     logic [16*BANK_ADDR_W-1:0] pf_rd_addr;
     logic [3:0] pf_sel_v;
     logic [15:0] pf_sel;
-    // Shared record selectors: one set of four 16:1 record selectors for all dense readers (Winograd feeder, direct 3x3/1x1, stem raw read).
+    // One set of four 16:1 record selectors for all dense readers (Winograd feeder, direct 3x3/1x1, stem raw read).
     logic [3:0] rec_sel_v_q;
     (* max_fanout = 72 *) logic [15:0] rec_sel_q;
     logic [71:0] rec_q [0:3];
@@ -2200,7 +2200,7 @@ module v5_p24_conv_banked_window_provider #(
         pf_mode ? {pf_rsp_split, pf_rsp_component} : '0;
     assign response_ingress_payload.lane_valid = pf_mode ? '1 : dw25_mode ? '0 : rsp_lane_valid_q;
     wire [PE_COUNT*DW_TAPS_PER_PE*3-1:0] dw_bus_c = (DW_TAPS_PER_PE == 25) ? dw25_rsp_data : rsp_dw_spike_q;
-    // Packed payload: [191:0] left tile, [383:192] right tile or odd position, [479:384] direct spikes; depthwise uses all bits.
+    // [191:0] left tile, [383:192] right tile or odd position, [479:384] direct spikes; depthwise uses all bits.
     generate if (SHARE_BUS) begin : g_shared_bus
         assign response_ingress_payload.dw_spike = {dw_bus_c[PE_COUNT*DW_TAPS_PER_PE*3-1:480],
             dw25_mode ? dw_bus_c[479:384] : rsp_spike_q,
@@ -2215,7 +2215,7 @@ module v5_p24_conv_banked_window_provider #(
                                  RESPONSE_MASK_W'(rsp_dw_valid_q);
     wire [RESPONSE_MASK_W-1:0] mask_head;
     wire [LANES*6-1:0] head_winograd_spike_c;
-    // 25 tap bits + 24 PE bits; the operator expands them. The 768-bit port stays for other builds.
+    // 25 tap bits + 24 PE bits; the operator expands them. The 768-bit port stays for compatibility.
     assign activation_rsp_winograd_spike = SHARE_BUS ? (LANES*6)'(mask_head) : head_winograd_spike_c;
     generate if (DW_TAPS_PER_PE == 25) begin:g_dw25_mask
         for(genvar p=0;p<24;p++) begin:g_pe
@@ -3887,11 +3887,11 @@ module v5_p24_conv_banked_window_provider #(
         .rec_in({rec_q[3],rec_q[2],rec_q[1],rec_q[0]}),.bank_read_count(pf_reads),
         .busy(pf_busy),.fault(pf_fault));
 `ifdef V10_TRACE
-    longint unsigned shared_sel_raw_reads = 0, shared_sel_dense_beats = 0;
-    always_ff @(posedge clk) begin if (rst_n && phase_raw_rd_req_fire) shared_sel_raw_reads <= shared_sel_raw_reads + 1; if (rst_n && !pf_mode && slot_stage_ready && bank_pending_q) shared_sel_dense_beats <= shared_sel_dense_beats + 1; end
-    always_ff @(posedge clk) if (rst_n && !clear && cfg_valid && cfg_ready && cfg_input_channels == 3) $fatal(1, "SHARED_SEL_RGB_ON_PROVIDER");
-    always_ff @(posedge clk) if (rst_n && !clear && ((phase_raw_rd_pipe1_valid_q && (pf_busy || bank_pending_q || read_pending_q)))) $fatal(1, "SHARED_SEL_RECORD_SELECT_CONFLICT");
-    final $display("SHARED_SEL_STATS raw_reads=%0d dense_beats=%0d", shared_sel_raw_reads, shared_sel_dense_beats);
+    longint unsigned v12_raw_reads = 0, v12_dense_beats = 0;
+    always_ff @(posedge clk) begin if (rst_n && phase_raw_rd_req_fire) v12_raw_reads <= v12_raw_reads + 1; if (rst_n && !pf_mode && slot_stage_ready && bank_pending_q) v12_dense_beats <= v12_dense_beats + 1; end
+    always_ff @(posedge clk) if (rst_n && !clear && cfg_valid && cfg_ready && cfg_input_channels == 3) $fatal(1, "V12_RGB_ON_PROVIDER");
+    always_ff @(posedge clk) if (rst_n && !clear && ((phase_raw_rd_pipe1_valid_q && (pf_busy || bank_pending_q || read_pending_q)))) $fatal(1, "V12_RECORD_SELECT_CONFLICT");
+    final $display("V12_SHARED_SELECT raw_reads=%0d dense_beats=%0d", v12_raw_reads, v12_dense_beats);
     longint unsigned pf_issue_total = 0, pf_read_total = 0, pf_wait_total = 0, pf_empty_total = 0;
     always_ff @(posedge clk) if (rst_n && pf_mode) begin
         if (req_fire) pf_issue_total <= pf_issue_total + 1;

@@ -91,7 +91,7 @@ module v5_p24_production_bd_wrapper #(
     output wire m_axi_tf_arvalid,
     input  wire m_axi_tf_arready,
     input  wire [5:0]m_axi_tf_rid,
-    input  wire [63:0]m_axi_tf_rdata,
+    input  wire [127:0]m_axi_tf_rdata,
     input  wire [1:0]m_axi_tf_rresp,
     input  wire m_axi_tf_rvalid,
     input  wire m_axi_tf_rlast,

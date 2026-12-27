@@ -9,7 +9,7 @@ set seed_dcp  "$output/ce_seeded_${round_tag}.dcp"
 set ::env(SPK_REPO_ROOT)    $repo_root
 set ::env(SPK_OUT_DIR)      $output
 set ::env(SPK_ROUND_TAG)    $round_tag
-set ::env(SPK_BUILD_ID)     "0x26122611"
+set ::env(SPK_BUILD_ID)     [expr {[info exists ::env(SPK_BUILD_ID)] ? $::env(SPK_BUILD_ID) : "0x26122721"}]
 set ::env(SPK_TF_BRAM_ROWS) "1"
 set ::env(SPK_MAX_THREADS)  "8"
 

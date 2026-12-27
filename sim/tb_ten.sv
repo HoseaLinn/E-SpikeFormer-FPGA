@@ -287,11 +287,14 @@ module tb_zcu102_fullchain #(
         dut.u_fullchain.c1_operator_start_valid &&
         !dut.u_fullchain.c1_operator_start_ready;
 
-    // Second HP port, 64-bit core side: ordered bursts, 8 outstanding, first beat after TF_PORT_LAT cycles,
-    // at most TF_PORT_RATE beats per 16 cycles, no address accept in one 5 ns slot out of 80 ns.
+    // HP1, 128 bit: ordered bursts, 8 outstanding, first beat after TF_PORT_LAT cycles, at most TF_PORT_RATE beats
+    // per 16 cycles, no address accept in one 5 ns slot out of 80 ns. TF_PORT_GAP stalls the port for 600 cycles
+    // out of every 6000, to show that the read-ahead buffer absorbs DDR refresh and traffic bursts.
     logic [31:0] tfp_araddr; logic [7:0] tfp_arlen; logic [2:0] tfp_arsize; logic [1:0] tfp_arburst, tfp_rresp;
-    logic tfp_arvalid, tfp_arready, tfp_rvalid = 0, tfp_rlast = 0, tfp_rready; logic [63:0] tfp_rdata = '0;
-    integer tfp_lat = 24, tfp_rate = 16; initial begin void'($value$plusargs("TF_PORT_LAT=%d", tfp_lat)); void'($value$plusargs("TF_PORT_RATE=%d", tfp_rate)); end
+    logic tfp_arvalid, tfp_arready, tfp_rvalid = 0, tfp_rlast = 0, tfp_rready; logic [127:0] tfp_rdata = '0;
+    integer tfp_lat = 65, tfp_rate = 16, tfp_gap = 0;
+    initial begin void'($value$plusargs("TF_PORT_LAT=%d", tfp_lat)); void'($value$plusargs("TF_PORT_RATE=%d", tfp_rate)); void'($value$plusargs("TF_PORT_GAP=%d", tfp_gap)); end
+    logic [7:0] tf_stream_bytes [0:16*265383-1];
     logic [31:0] tfp_qa [0:7]; integer tfp_ql [0:7]; longint unsigned tfp_qt [0:7], tfp_now = 0, tfp_beats = 0, tfp_ars = 0;
     integer tfp_h = 0, tfp_t = 0, tfp_n = 0;
     assign tfp_rresp = 2'b00; assign tfp_arready = rst_n && (tfp_n < 8) && (tfp_now % 24 != 7);
@@ -302,20 +305,23 @@ module tb_zcu102_fullchain #(
             if (tfp_rvalid && !tfp_rready) ;
             else begin
                 tfp_rvalid <= 0;
-                if (tfp_n > 0 && tfp_now >= tfp_qt[tfp_h] && (tfp_now % 16) < tfp_rate) begin
-                    tfp_rvalid <= 1; tfp_rdata <= ddr_word(tfp_qa[tfp_h]); tfp_rlast <= (tfp_ql[tfp_h] == 1); tfp_beats = tfp_beats + 1;
-                    tfp_qa[tfp_h] = tfp_qa[tfp_h] + 8; tfp_ql[tfp_h] = tfp_ql[tfp_h] - 1;
+                if (tfp_n > 0 && tfp_now >= tfp_qt[tfp_h] && (tfp_now % 16) < tfp_rate && !(tfp_gap != 0 && (tfp_now % 6000) < 600)) begin
+                    tfp_rvalid <= 1; for (integer k = 0; k < 16; k++) tfp_rdata[k*8+:8] <= tf_stream_bytes[tfp_qa[tfp_h] - 32'h25000000 + k];
+                    tfp_rlast <= (tfp_ql[tfp_h] == 1); tfp_beats = tfp_beats + 1;
+                    tfp_qa[tfp_h] = tfp_qa[tfp_h] + 16; tfp_ql[tfp_h] = tfp_ql[tfp_h] - 1;
                     if (tfp_ql[tfp_h] == 0) begin tfp_h = (tfp_h + 1) % 8; tfp_n = tfp_n - 1; end
                 end
             end
             if (take) begin
-                if (tfp_arsize != 3 || tfp_arburst != 1 || tfp_araddr[2:0] != 0 || int'(tfp_araddr[11:0]) + (int'(tfp_arlen)+1)*8 > 4096) $fatal(1, "TF_PORT_ILLEGAL_BURST");
+                if (tfp_arsize != 4 || tfp_arburst != 1 || tfp_araddr[3:0] != 0 || int'(tfp_araddr[11:0]) + (int'(tfp_arlen)+1)*16 > 4096 ||
+                    tfp_araddr < 32'h25000000 || tfp_araddr + (32'(tfp_arlen)+1)*16 > 32'h25000000 + 16*265383) $fatal(1, "TF_PORT_ILLEGAL_BURST");
                 tfp_qa[tfp_t] = tfp_araddr; tfp_ql[tfp_t] = int'(tfp_arlen) + 1; tfp_qt[tfp_t] = tfp_now + 64'(tfp_lat);
                 tfp_t = (tfp_t + 1) % 8; tfp_n = tfp_n + 1; tfp_ars = tfp_ars + 1;
             end
         end
     end
-    final $display("TF_PORT beats64=%0d bursts=%0d lat=%0d rate=%0d/16", tfp_beats, tfp_ars, tfp_lat, tfp_rate);
+    final $display("TF_PORT beats128=%0d bursts=%0d lat=%0d rate=%0d/16 gap=%0d", tfp_beats, tfp_ars, tfp_lat, tfp_rate, tfp_gap);
+    `include "tf_trace.svh"
     logic [5:0] tb_wino_mask = 6'd31;
     logic [3:0] tb_wino_abl_ctrl = 4'd0;
     initial begin
@@ -946,29 +952,6 @@ module tb_zcu102_fullchain #(
     final begin
         for(integer i=0;i<397;i++)if(cache_conv_commands[i]!=0)
             $display("WEIGHT_CACHE_ROW_PROFILE domain=conv row=%0d commands=%0d beats=%0d eligible=%0d",i,cache_conv_commands[i],cache_conv_length[i],cache_conv_eligible[i]);
-    end
-
-    logic cache_tf_mapped=0;
-    always @(posedge clk)begin
-        if(!rst_n || dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.clear || (dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.cmd_valid && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.cmd_ready))cache_tf_mapped<=0;
-        else if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.state_q==4'd4 && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.key_equal_q)cache_tf_mapped<=1;
-    end
-    integer cache_tf_seen=0;
-    integer cache_tf_commands[0:2454];
-    integer cache_tf_length[0:2454];
-    integer cache_tf_eligible[0:2454];
-    initial for(integer i=0;i<2455;i++)begin cache_tf_commands[i]=0;cache_tf_length[i]=0;cache_tf_eligible[i]=0;end
-    always @(posedge clk)if(rst_n && cache_tf_mapped && dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.command_fire)begin
-        cache_tf_seen++;
-        if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row>=2455)$display("CACHE_OBSERVER_ROW");
-        cache_tf_commands[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]++;
-        if(cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]!=0 && cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]!=dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cmd_beats)$display("CACHE_OBSERVER_IMMUTABLE_LENGTH");
-        cache_tf_length[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]=dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cmd_beats;
-        if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_eligible)cache_tf_eligible[dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.cache_row]++;
-    end
-    final begin
-        for(integer i=0;i<2455;i++)if(cache_tf_commands[i]!=0)
-            $display("WEIGHT_CACHE_ROW_PROFILE domain=tf row=%0d commands=%0d beats=%0d eligible=%0d",i,cache_tf_commands[i],cache_tf_length[i],cache_tf_eligible[i]);
     end
 
     integer paired_starts=0,paired_f23_starts=0;
@@ -1754,6 +1737,12 @@ module tb_zcu102_fullchain #(
         end
     end
 
+    always_ff @(posedge clk) if (rst_n && !clear && dut.front_prestart_fire) begin
+        early_prestart_command_count <= early_prestart_command_count + 1;
+        if (first_prestart_command_cycle == 0) first_prestart_command_cycle <= total_cycles;
+        $display("V13_FRONT_PRESTART cycle=%0d image=%0d", total_cycles, dut.batch_active_image_index);
+    end
+
     // Fail a run that is still nominally busy but has stopped making any
     // externally meaningful or PE-level progress.  The limit is intentionally
     // configurable because this is a simulation liveness guard, not a product
@@ -1879,6 +1868,12 @@ module tb_zcu102_fullchain #(
             "/tf_bias.bin"},
             TRANS_BIAS_BYTES, 9);
         read_binary({asset_root,"/bpc.bin"},BPC_BYTES,10);
+        begin : load_tf_stream
+            integer fd, count;
+            fd = $fopen({asset_root,"/tf_stream.bin"}, "rb"); if (fd == 0) $fatal(1, "tf_stream.bin missing");
+            count = $fread(tf_stream_bytes, fd); $fclose(fd);
+            if (count != 16*265383) $fatal(1, "tf_stream.bin size %0d", count);
+        end
 
         repeat (10) @(posedge clk);
         rst_n = 1'b1;
@@ -1887,7 +1882,7 @@ module tb_zcu102_fullchain #(
         // The host normally loads its model after reset; this memory-preloaded
         // fixture must likewise wait for initialization before a soft clear.
         // Do not disable the frontend's clear-while-active assertion.
-        wait (!dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.reader_busy);
+        repeat (4200) @(posedge clk);
         while (!clear_ready) @(posedge clk);
         @(negedge clk);
         clear = 1'b1;
@@ -2109,7 +2104,7 @@ module tb_zcu102_fullchain #(
                  ddr_outstanding_count_q);
         if(ps_axi_arvalid||ps_axi_rvalid||m_axi_rvalid||up_arvalid||up_rvalid||core64_count!=0||core64_ar_count!=physical_ar_count||core64_accepted_bytes!=core64_beat_count*8)$display("NATIVE_HP_FULLCHAIN_BOUNDARY_NOT_DRAINED");
             $display("HP128_FULLCHAIN_BYTE_CHECK_PASS logical_ar=%0d core64_beats=%0d logical_bytes=%0d physical128_beats=%0d bus_bytes=%0d packed=%0d offset8=%0d",core64_ar_count,core64_beat_count,core64_accepted_bytes,physical_beat_count,physical_beat_count*16,wide_packed_count,wide_offset_count);
-            if(wide_packed_count==0 || core64_beat_count==0 || cache_conv_seen==0 || cache_tf_seen==0)$display("HP128_MISSING_COVERAGE");
+            if(wide_packed_count==0 || core64_beat_count==0 || cache_conv_seen==0)$display("HP128_MISSING_COVERAGE");
             $display("ZCU102_NATIVE_AXI_READ_BOUNDARY_FULLCHAIN_PASS native_full_mode=1 channels=2 quiescent=1");
             $display("ZCU102_FULLCHAIN_EXACT_PASS variant=zcu102-two-position image_count=%0d fifo_stress=%0d total_cycles=%0d cycles_per_image_x1000=%0d scheduler_cycles=%0d preload_cycles=%0d owner_cycles=%0d fullchain_cycles=%0d result_wait=%0d conv_segment=%0d handoff_segment=%0d transformer_segment=%0d commands=%0d command_completions=%0d p4=%0d p4_completions=%0d loads=%0d load_completions=%0d stem_overlap=%0d prestart_pending=%0d prestarts=%0d adopts=%0d loan_entries=%0d loan_active=%0d loan_requests=%0d loan_c1_release=%0d loan_c0_acquire=%0d loan_c0_run=%0d loan_c0_return=%0d reverse_adopt=%0d physical_ar=%0d physical_beats=%0d ar_stalls=%0d r_gaps=%0d first_image_ar_mask=%h fifo_max=%0d oracle_top5_exact=1 results=%0d logical=%0d final_fifo=0 quiescent=1 profile=zcu102-cycle-model ab_feature=%0d op05_feature=%0d",
                  campaign_image_count, fifo_stress, total_cycles,
@@ -2294,28 +2289,6 @@ module tb_zcu102_fullchain #(
             end
         end
     end
-
-    // Cumulative campaign counters deliberately survive per-layer soft clear.
-    // The underlying cache keeps valid immutable tiles but clears its local
-    // statistics. Observe accepted cache decisions/data only; never drive RTL.
-    longint unsigned probe_cache_hits=0,probe_cache_misses=0,probe_cache_words=0;
-    always @(posedge clk)begin
-        if(!rst_n)begin
-            probe_cache_hits<=0;probe_cache_misses<=0;probe_cache_words<=0;
-        end else begin
-            if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.rst_n&&!dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.clear&&dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.state_q==dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.LOOKUP)begin
-                if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.select_hit)probe_cache_hits<=probe_cache_hits+1;
-                else if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.eligible_q)probe_cache_misses<=probe_cache_misses+1;
-            end
-            if(dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.rst_n&&!dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.clear&&dut.u_fullchain.u_transformer_core.u_weighted_layer.g_external_weight_streamer.u_weight_streamer.u_refill_frontend.u_reader.g_cached.u_reader.hit_pop)
-                probe_cache_words<=probe_cache_words+1;
-            if(result_valid&&result_ready)
-                $display("ZCU102_CACHE_WINDOW image=%0d cumulative_hits=%0d cumulative_eligible_misses=%0d cumulative_ddr_bytes_avoided=%0d",
-                    result_image_index,probe_cache_hits,probe_cache_misses,
-                    probe_cache_words*64'd8);
-        end
-    end
-
 
     // All 1000 head logits per image, independent MATLAB fixed-point oracle.
     // Passive observation: no DUT input, VALID, READY, clock, or schedule writes.

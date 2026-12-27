@@ -12,8 +12,10 @@ Supports seamless circuit version iteration and dual-mode image delivery:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -153,13 +155,13 @@ def fmt_mmss(seconds: float) -> str:
     return f"{m:02d}:{sec:02d}"
 
 
-def fmt_exp_span(start_dt: datetime, end_dt: datetime, total_s: float, run_label: str, run_s: float, pwr_s: float | None) -> str:
+def fmt_exp_span(start_dt: datetime, end_dt: datetime, total_s: float, run_label: str, run_s: float, pwr_s: float | None, extra_label: str = "pwr") -> str:
     """Format experiment timestamp span compactly within 88 columns."""
     s0 = start_dt.strftime("%Y-%m-%d %H:%M:%S")
     s1 = end_dt.strftime("%H:%M:%S") if start_dt.date() == end_dt.date() else end_dt.strftime("%Y-%m-%d %H:%M:%S")
     detail = f"all {fmt_mmss(total_s)}, {run_label} {fmt_mmss(run_s)}"
     if pwr_s is not None:
-        detail += f", pwr {fmt_mmss(pwr_s)}"
+        detail += f", {extra_label} {fmt_mmss(pwr_s)}"
     return f"{s0} - {s1} ({detail})"
 
 
@@ -350,7 +352,7 @@ def resolve_target_circuit(args: argparse.Namespace) -> dict:
             f"Circuit version '{args.version}' not found; register it in bitstream/circuit_versions.json or pass --bit <path>."
         )
 
-    default_key = reg.get("default", "zcu102_300mhz")
+    default_key = reg.get("default", "zcu102_300mhz") if args.best else "zcu102_300mhz"
     if default_key in versions:
         meta = versions[default_key]
         bit_path = (REPO_ROOT / meta["bitstream"]).resolve()
@@ -545,6 +547,207 @@ def parse_steady_and_pl_power(v4_raw: bytes, pl_clock_hz: float) -> dict:
     }
 
 
+def _ols_slope_and_t(xs: list[float], ys: list[float]) -> tuple[float | None, float | None]:
+    """Return OLS linear slope (dy/dx) and two-sided Student t-statistic."""
+    n = len(xs)
+    if n < 3:
+        return None, None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx <= 0.0:
+        return 0.0, 0.0
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    slope = sxy / sxx
+    intercept = my - slope * mx
+    sse = sum((y - (intercept + slope * x)) ** 2 for x, y in zip(xs, ys))
+    s2 = sse / (n - 2)
+    se = math.sqrt(s2 / sxx) if s2 > 0.0 else 0.0
+    t_stat = (slope / se) if se > 0.0 else 0.0
+    return slope, t_stat
+
+
+def summarize_sync_power(
+    hdr,
+    recs: list[dict],
+    total_images: int,
+    interior_fps: float,
+    interior_gops: float,
+    full_cont_fps: float,
+    full_cont_gops: float,
+) -> dict | None:
+    """Compute exact full-dataset synchronous INA226 + SYSMON power & efficiency statistics."""
+    if hdr is None or not recs:
+        return None
+
+    pl_rails = ["VCCINT", "VCCBRAM", "VCCAUX", "VCC1V2", "VADJ_FMC", "MGTAVCC", "MGTAVTT"]
+    all_rail_names = [
+        "VCCPSINTFP", "VCCPSINTLP", "VCCPSAUX", "VCCPSPLL", "MGTRAVCC",
+        "MGTRAVTT", "VCCO_PSDDR_504", "VCCOPS", "VCCOPS3", "VCCPSDDRPLL",
+        "VCCINT", "VCCBRAM", "VCCAUX", "VCC1V2", "VCC3V3",
+        "VADJ_FMC", "MGTAVCC", "MGTAVTT",
+    ]
+
+    valid_all = [r for r in recs if r["pl_state"] == 2 and r["i2c_err_mask"] == 0]
+    if not valid_all:
+        return None
+
+    # Strict interior filter: with INA226 0x4B27 (256x avg = 563.2 ms hardware window, worst-case
+    # lookback <= 1,126.4 ms), require sweep_start_ms >= 1,500 ms after PL START and sweep commit
+    # <= total_images - 16 so 100% of ADC conversions lie strictly inside full-load steady execution.
+    if total_images >= 1500:
+        interior = [
+            r for r in valid_all
+            if r["sweep_start_ms"] >= 1500 and r["popped_images"] <= (total_images - 16)
+        ]
+    else:
+        interior = [r for r in valid_all if r["sweep_start_ms"] >= 50]
+    if not interior:
+        interior = valid_all
+
+    n = len(interior)
+    t_min = [((r["sweep_start_ms"] + r["elapsed_ms"]) * 0.5) / 60000.0 for r in interior]
+
+    def stats_of(key: str, slope_scale: float = 1.0) -> dict:
+        vals = [float(r[key]) for r in interior]
+        m = statistics.mean(vals)
+        sd = statistics.stdev(vals) if n > 1 else 0.0
+        ci95 = (1.96 * sd / math.sqrt(n)) if n > 1 else 0.0
+        sl, ts = _ols_slope_and_t(t_min, vals)
+        return {
+            "mean": m,
+            "std": sd,
+            "ci95": ci95,
+            "min": min(vals),
+            "max": max(vals),
+            "first": vals[0],
+            "last": vals[-1],
+            "slope_per_min": (sl * slope_scale) if sl is not None else None,
+            "slope_t_stat": ts,
+        }
+
+    st_pl7 = stats_of("pl7_w", slope_scale=1000.0)      # slope in mW/min
+    st_vcc = stats_of("vccint_w", slope_scale=1000.0)   # slope in mW/min
+    st_ps10 = stats_of("ps10_w", slope_scale=1000.0)    # slope in mW/min
+    st_pspl = stats_of("pspl17_w", slope_scale=1000.0)  # slope in mW/min
+    st_all18 = stats_of("all18_w", slope_scale=1000.0)  # slope in mW/min
+    st_tpl = stats_of("pl_temp_c", slope_scale=1.0)     # slope in C/min
+    st_tps = stats_of("ps_temp_c", slope_scale=1.0)     # slope in C/min
+
+    pl7_m = st_pl7["mean"]
+    vcc_m = st_vcc["mean"]
+    pspl_m = st_pspl["mean"]
+
+    pl7_rail_mean_w = {k: round(statistics.mean(r["rails_w"][k] for r in interior), 6) for k in pl_rails}
+    all18_rail_mean_w = {k: round(statistics.mean(r["rails_w"][k] for r in interior), 6) for k in all_rail_names}
+    all18_rail_mean_v = {k: round(statistics.mean(r["rails_v"][k] for r in interior), 6) for k in all_rail_names}
+    all18_rail_mean_a = {k: round(statistics.mean(r["rails_a"][k] for r in interior), 6) for k in all_rail_names}
+
+    # Efficiency standard deviation across samples (holding constant interior GOPS)
+    eff_pl7_vals = [interior_gops / r["pl7_w"] for r in interior if r["pl7_w"] > 0.0]
+    eff_pl7_sd = statistics.stdev(eff_pl7_vals) if len(eff_pl7_vals) > 1 else 0.0
+
+    # Mark interior flags on records for CSV export
+    interior_ids = {r["idx"] for r in interior}
+    for r in recs:
+        r["is_interior"] = 1 if r["idx"] in interior_ids else 0
+
+    return {
+        "protocol_status": "SYNCHRONOUS_1GBE_FULL_DATASET_INA226_SYSMON",
+        "ina_cfg_reg": "0x4b27",
+        "ina_cfg_ok_mask": f"0x{hdr.ina_cfg_ok_mask:05x}",
+        "all_18_rails_configured": (hdr.ina_cfg_ok_mask == 0x3FFFF),
+        "i2c_ok_reads": int(hdr.i2c_ok_reads),
+        "i2c_err_reads": int(hdr.i2c_err_reads),
+        "sample_period_ms": int(hdr.sample_period_ms),
+        "total_records": len(recs),
+        "valid_records": len(valid_all),
+        "interior_samples": n,
+        "interior_span_ms": [interior[0]["sweep_start_ms"], interior[-1]["elapsed_ms"]],
+        "interior_popped_span": [interior[0]["popped_images"], interior[-1]["popped_images"]],
+        "max_starve_cycles_in_samples": max(r["starve_cycles"] for r in interior),
+        "max_result_bp_in_samples": max(r["result_bp_cycles"] for r in interior),
+        "pl7_rails": pl_rails,
+        "P_PL7_W_mean": pl7_m,
+        "P_PL7_W_std": st_pl7["std"],
+        "P_PL7_W_ci95": st_pl7["ci95"],
+        "P_PL7_W_min": st_pl7["min"],
+        "P_PL7_W_max": st_pl7["max"],
+        "P_PL7_slope_mW_per_min": st_pl7["slope_per_min"],
+        "P_PL7_slope_t_stat": st_pl7["slope_t_stat"],
+        "GOPS_W_PL7_interior": (interior_gops / pl7_m) if pl7_m > 0 else 0.0,
+        "GOPS_W_PL7_full_dataset": (full_cont_gops / pl7_m) if pl7_m > 0 else 0.0,
+        "GOPS_W_PL7_std": eff_pl7_sd,
+        "mJ_per_img_PL7_interior": (1000.0 * pl7_m / interior_fps) if interior_fps > 0 else 0.0,
+        "mJ_per_img_PL7_full_dataset": (1000.0 * pl7_m / full_cont_fps) if full_cont_fps > 0 else 0.0,
+        "P_VCCINT_W_mean": vcc_m,
+        "P_VCCINT_W_std": st_vcc["std"],
+        "P_VCCINT_W_ci95": st_vcc["ci95"],
+        "GOPS_W_VCCINT": (interior_gops / vcc_m) if vcc_m > 0 else 0.0,
+        "mJ_per_img_VCCINT": (1000.0 * vcc_m / interior_fps) if interior_fps > 0 else 0.0,
+        "P_PS10_W_mean": st_ps10["mean"],
+        "P_PS10_W_std": st_ps10["std"],
+        "P_PSPL17_W_mean": pspl_m,
+        "P_PSPL17_W_std": st_pspl["std"],
+        "P_PSPL17_W_ci95": st_pspl["ci95"],
+        "GOPS_W_PSPL17": (interior_gops / pspl_m) if pspl_m > 0 else 0.0,
+        "mJ_per_img_PSPL17": (1000.0 * pspl_m / interior_fps) if interior_fps > 0 else 0.0,
+        "P_ALL18_W_mean": st_all18["mean"],
+        "P_ALL18_W_std": st_all18["std"],
+        "T_PL_C_mean": st_tpl["mean"],
+        "T_PL_C_std": st_tpl["std"],
+        "T_PL_C_min": st_tpl["min"],
+        "T_PL_C_max": st_tpl["max"],
+        "T_PL_C_first": st_tpl["first"],
+        "T_PL_C_last": st_tpl["last"],
+        "T_PL_slope_C_per_min": st_tpl["slope_per_min"],
+        "T_PL_slope_t_stat": st_tpl["slope_t_stat"],
+        "T_PS_C_mean": st_tps["mean"],
+        "T_PS_C_std": st_tps["std"],
+        "T_PS_C_min": st_tps["min"],
+        "T_PS_C_max": st_tps["max"],
+        "pl7_rail_mean_W": pl7_rail_mean_w,
+        "all18_rail_mean_W": all18_rail_mean_w,
+        "all18_rail_mean_V": all18_rail_mean_v,
+        "all18_rail_mean_A": all18_rail_mean_a,
+    }
+
+
+def write_sync_power_csv(path: Path, recs: list[dict], include_pass: bool = False) -> None:
+    """Export 1 Hz INA226 + SYSMON records to a clean CSV for plotting & audit."""
+    pl_rails = ["VCCINT", "VCCBRAM", "VCCAUX", "VCC1V2", "VADJ_FMC", "MGTAVCC", "MGTAVTT"]
+    cols = []
+    if include_pass:
+        cols.extend(["pass_idx", "wall_elapsed_s"])
+    cols.extend([
+        "sample_idx", "is_interior", "sweep_start_ms", "elapsed_ms",
+        "popped_images", "write_seq", "pl_state", "pl_cycles",
+        "starve_cycles", "result_bp_cycles", "i2c_err_mask",
+        "pl_temp_c", "ps_temp_c",
+        "pl7_w", "vccint_w", "ps10_w", "pspl17_w", "board_3v3_w", "all18_w",
+        *[f"rail_{r}_w" for r in pl_rails],
+        "vccint_v", "vccint_a",
+    ])
+    with path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for r in recs:
+            row = []
+            if include_pass:
+                row.extend([r.get("pass_idx", 0), f"{r.get('wall_elapsed_s', 0.0):.3f}"])
+            row.extend([
+                r["idx"], r.get("is_interior", 1), r["sweep_start_ms"], r["elapsed_ms"],
+                r["popped_images"], r["write_seq"], r["pl_state"], r["pl_cycles"],
+                r["starve_cycles"], r["result_bp_cycles"], f"0x{r['i2c_err_mask']:05x}",
+                f"{r['pl_temp_c']:.4f}", f"{r['ps_temp_c']:.4f}",
+                f"{r['pl7_w']:.6f}", f"{r['vccint_w']:.6f}", f"{r['ps10_w']:.6f}",
+                f"{r['pspl17_w']:.6f}", f"{r['board_3v3_w']:.6f}", f"{r['all18_w']:.6f}",
+                *[f"{r['rails_w'][rn]:.6f}" for rn in pl_rails],
+                f"{r['rails_v']['VCCINT']:.6f}", f"{r['rails_a']['VCCINT']:.6f}",
+            ])
+            w.writerow(row)
+
+
 def print_version_list() -> int:
     reg = load_version_registry()
     default_k = reg.get("default", "")
@@ -552,7 +755,7 @@ def print_version_list() -> int:
     print("Registered Circuit Versions (bitstream/circuit_versions.json):")
     for k, m in versions.items():
         tag = " [DEFAULT]" if k == default_k else ""
-        tr = m.get("transport", "eth").upper()
+        tr = m.get("transport", "eth" if "300mhz" in k.lower() else "sd").upper()
         bp = (REPO_ROOT / m.get("bitstream", "")).resolve()
         ok = "READY" if bp.is_file() else "MISSING"
         print(f"  - {k:<8}{tag:<10} | BUILD_ID={m.get('build_id', 'auto'):<10} | {tr:<3} | {ok:<7} | {m.get('description', '')}")
@@ -649,6 +852,7 @@ def run_ethernet_flow(
 ) -> int:
     """Execute the Gigabit Ethernet RJ45 (GEM3) + 1024-slot DDR4 Ring-Buffer zero-bubble continuous flow."""
     from eth_stream_client import (
+        CyclingDatasetView,
         EthernetCableDisconnectedError,
         SPK_IMGCYC64_DDR_ADDR,
         SPK_RESULTS_DDR_ADDR,
@@ -694,7 +898,9 @@ def run_ethernet_flow(
 
     exp_start_dt = datetime.now()
     t_launch = time.perf_counter()
-    total_phases = 3 if args.skip_power else 4
+    preheat_min = max(0.0, float(getattr(args, "preheat_min", 0.0) or 0.0))
+    use_legacy_v4 = bool(getattr(args, "legacy_v4_power", False)) and not args.skip_power
+    total_phases = 3 + (1 if preheat_min > 0.0 else 0) + (1 if use_legacy_v4 else 0)
 
     print(SEP)
     print(f"  E-SpikeFormer ZCU102 On-Board Deployment & Inference Runner [{ver_name} | 1GbE Stream]")
@@ -710,10 +916,11 @@ def run_ethernet_flow(
             f"{link.nic_name} ({link.pc_ip} -> {link.board_ip}:{link.udp_port}, {link.link_speed})",
         )
     )
+    preheat_note = f", preheat={preheat_min:g} min" if preheat_min > 0.0 else ""
     print(
         kv_line(
             "Campaign Config",
-            f"{total_images:,} images (1GbE continuous ring, prefill={prefill_images}, step={args.every:,})",
+            f"{total_images:,} images (1GbE ring, prefill={prefill_images}, step={args.every:,}{preheat_note})",
         )
     )
     print(kv_line("Dataset Source", dataset.root_desc))
@@ -809,19 +1016,118 @@ def run_ethernet_flow(
     host_labels = load_host_labels(LABELS_TXT)
     tbl_state, ensure_table_header = _make_table_printer(total_images, pl_clock_mhz)
 
+    preheat_recs: list[dict] = []
+    preheat_wall_s = 0.0
+    preheat_passes = 0
+    preheat_total_images = 0
+    sync_hdr = None
+    sync_raw_blob = b""
+    sync_recs: list[dict] = []
+    initial_pwr_hdr = None
+
     client = SpikformerEthClient(link)
     try:
         print(
-            f"[Stage 2/{total_phases}] Verifying/staging 7 model payloads and {len(host_labels):,} ground-truth labels over 1GbE...",
+            f"[Stage 2/{total_phases}] Verifying/staging 8 model payloads and {len(host_labels):,} ground-truth labels over 1GbE...",
             flush=True,
         )
         staged_cnt, stage_s = client.ensure_payloads_and_labels(PAYLOADS_DIR, host_labels, total_images)
-        stage_note = "reused all 7 warm DDR payloads" if staged_cnt == 0 else f"loaded {staged_cnt}/7 payloads"
-        print(
-            f"[Stage 2/{total_phases}] DDR4 model payloads ready ({stage_note} in {stage_s:.2f}s); "
-            f"prefilling {prefill_images} ring slots and starting continuous inference:",
-            flush=True,
-        )
+        stage_note = "reused all 8 warm DDR payloads" if staged_cnt == 0 else f"loaded {staged_cnt}/8 payloads"
+
+        initial_pwr_hdr = client.read_pwr_header()
+        if initial_pwr_hdr is not None:
+            idle_detail = (
+                f"idle PL7={initial_pwr_hdr.latest_pl7_mw / 1000.0:.3f} W, "
+                f"T_PL={initial_pwr_hdr.latest_pl_temp_mc / 1000.0:.2f} C, "
+                f"T_PS={initial_pwr_hdr.latest_ps_temp_mc / 1000.0:.2f} C"
+                if initial_pwr_hdr.total_sweeps > 0
+                else "0x4B27 (256x avg, 563.2 ms hw window), 1 Hz sampling armed"
+            )
+            print(
+                f"[Stage 2/{total_phases}] Sync INA226+SYSMON telemetry ready: cfg_mask=0x{initial_pwr_hdr.ina_cfg_ok_mask:05x} "
+                f"({'18/18 OK' if initial_pwr_hdr.ina_cfg_ok_mask == 0x3FFFF else 'PARTIAL'}), {idle_detail}",
+                flush=True,
+            )
+
+        if preheat_min > 0.0:
+            preheat_stage_idx = 3
+            preheat_target_s = preheat_min * 60.0
+            est_fps = pl_clock_hz / 1_131_500.0
+            cyc_dataset = CyclingDatasetView(dataset)
+            print(
+                f"[Stage {preheat_stage_idx}/{total_phases}] Running continuous {preheat_min:g}-min 1GbE full-load thermal preheat "
+                f"(target {fmt_mmss(preheat_target_s)}, zero JTAG pause before measured run)...",
+                flush=True,
+            )
+            t_pre0 = time.perf_counter()
+            while True:
+                el_pre = time.perf_counter() - t_pre0
+                rem_s = preheat_target_s - el_pre
+                if rem_s <= 3.0 and preheat_passes > 0:
+                    break
+                pass_imgs = min(50000, max(512, int(round(max(rem_s, 5.0) * est_fps))))
+                pass_prefill = min(256, pass_imgs)
+                preheat_passes += 1
+                pass_t0 = time.perf_counter()
+
+                def _noop_start(_a) -> None:
+                    pass
+
+                def _noop_ms(_n, _h, _c, _a) -> None:
+                    pass
+
+                p_ack = client.stream_dataset_continuous(
+                    dataset=cyc_dataset,
+                    total_images=pass_imgs,
+                    prefill_images=pass_prefill,
+                    step_images=pass_imgs + 1,
+                    on_sweep_started=_noop_start,
+                    on_milestone=_noop_ms,
+                )
+                pass_wall_base = pass_t0 - t_pre0
+                preheat_total_images += pass_imgs
+                p_hdr, _p_blob, p_recs = client.read_pwr_telemetry_blob()
+                for r in p_recs:
+                    r["pass_idx"] = preheat_passes
+                    r["wall_elapsed_s"] = pass_wall_base + (r["elapsed_ms"] / 1000.0)
+                    r["is_interior"] = 1 if (r["pl_state"] == 2 and r["i2c_err_mask"] == 0 and r["sweep_start_ms"] >= 1500) else 0
+                    preheat_recs.append(r)
+
+                el_now = time.perf_counter() - t_pre0
+                if p_recs:
+                    valid_p = [r for r in p_recs if r["i2c_err_mask"] == 0] or p_recs
+                    tail_p = valid_p[-min(20, len(valid_p)) :]
+                    pl7_tail = statistics.mean(r["pl7_w"] for r in tail_p)
+                    tpl_tail = statistics.mean(r["pl_temp_c"] for r in tail_p)
+                    tps_tail = statistics.mean(r["ps_temp_c"] for r in tail_p)
+                    print(
+                        f"  -> Preheat pass {preheat_passes}: {fmt_mmss(el_now)} / {fmt_mmss(preheat_target_s)} | "
+                        f"imgs={pass_imgs:,} (cum {preheat_total_images:,}) | "
+                        f"tail PL7={pl7_tail:.3f} W | T_PL={tpl_tail:.2f} C | T_PS={tps_tail:.2f} C | "
+                        f"starve={p_ack.starve_cycles} | i2c_err={p_hdr.i2c_err_reads if p_hdr else -1}",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        f"  -> Preheat pass {preheat_passes}: {fmt_mmss(el_now)} / {fmt_mmss(preheat_target_s)} | "
+                        f"imgs={pass_imgs:,} | starve={p_ack.starve_cycles}",
+                        flush=True,
+                    )
+                if el_now >= preheat_target_s - 3.0:
+                    break
+            preheat_wall_s = time.perf_counter() - t_pre0
+            print(
+                f"[Stage {preheat_stage_idx}/{total_phases}] Continuous thermal preheat complete "
+                f"({fmt_mmss(preheat_wall_s)}, {preheat_total_images:,} imgs, {len(preheat_recs)} 1Hz samples); "
+                f"launching measured {total_images:,}-image run immediately:",
+                flush=True,
+            )
+        else:
+            print(
+                f"[Stage 2/{total_phases}] DDR4 model payloads ready ({stage_note} in {stage_s:.2f}s); "
+                f"prefilling {prefill_images} ring slots and starting continuous inference:",
+                flush=True,
+            )
 
         def on_sweep_started(_ack) -> None:
             ensure_table_header(print_zero_row=True)
@@ -845,15 +1151,19 @@ def run_ethernet_flow(
                 el_s = cur_ack.fw_elapsed_ms / 1000.0
 
             prog_col = f"{pct:5.1f}% [{rep_n:>5d} / {total_images:>5d}]"
-            print(
-                format_prog_row(
-                    prog_col,
-                    cum_acc_str,
-                    perf_str,
-                    fmt_mmss(el_s),
-                ),
-                flush=True,
+            row_txt = format_prog_row(
+                prog_col,
+                cum_acc_str,
+                perf_str,
+                fmt_mmss(el_s),
             )
+            live_hdr = client.read_pwr_header() if initial_pwr_hdr is not None else None
+            if live_hdr is not None and live_hdr.total_sweeps > 0:
+                row_txt += (
+                    f"  | PL7={live_hdr.latest_pl7_mw / 1000.0:5.3f}W "
+                    f"T_PL={live_hdr.latest_pl_temp_mc / 1000.0:5.2f}C (n={live_hdr.count})"
+                )
+            print(row_txt, flush=True)
 
         t_stream0 = time.perf_counter()
         final_ack = client.stream_dataset_continuous(
@@ -872,6 +1182,7 @@ def run_ethernet_flow(
         res_bytes = client.read_ddr_bytes(SPK_RESULTS_DDR_ADDR, total_images * 12)
         cyc64_bytes = client.read_ddr_bytes(SPK_IMGCYC64_DDR_ADDR, total_images * 8)
         sum_bytes = client.read_ddr_bytes(SPK_SUMMARY_DDR_ADDR, 240)
+        sync_hdr, sync_raw_blob, sync_recs = client.read_pwr_telemetry_blob()
     except KeyboardInterrupt:
         print("\n[INTERRUPTED] Ctrl+C received; Gigabit Ethernet streaming stopped.", file=sys.stderr, flush=True)
         return 130
@@ -886,10 +1197,21 @@ def run_ethernet_flow(
     res_bin.write_bytes(res_bytes)
     cyc64_bin.write_bytes(cyc64_bytes)
 
+    preheat_csv_path = out_dir / "preheat_power_trace.csv"
+    if preheat_recs:
+        write_sync_power_csv(preheat_csv_path, preheat_recs, include_pass=True)
+
+    sync_raw_bin = out_dir / "full50k_sync_power_raw.bin"
+    sync_csv_path = out_dir / "full50k_sync_power_trace.csv"
+    if sync_raw_blob:
+        sync_raw_bin.write_bytes(sync_raw_blob)
+
     (f23_mask_u32,) = struct.unpack_from("<I", sum_bytes, 0xAC)
 
+    # Only run legacy JTAG 3-round steady_diag_v4 if explicitly requested OR if sync telemetry was unavailable
+    need_legacy_v4 = (not args.skip_power) and (use_legacy_v4 or (sync_hdr is None or len(sync_recs) == 0))
     power_done_meta: dict[str, str] = {}
-    if not args.skip_power:
+    if need_legacy_v4:
         pwr_cmd = [xsct, str(ETH_TCL_WORKER), "measure_power", str(out_dir)]
 
         def on_pwr_line(line: str) -> None:
@@ -899,12 +1221,12 @@ def run_ethernet_flow(
                 ph = kv.get("phase", "")
                 if ph == "POWER_PREP":
                     print(
-                        f"[Stage 3/{total_phases}] Predictions read back over 1GbE; preparing TI INA226 7-rail PL steady-state power test...",
+                        f"[Stage {total_phases - 1}/{total_phases}] Predictions read back over 1GbE; preparing legacy TI INA226 7-rail PL steady-state power test...",
                         flush=True,
                     )
                 elif ph == "POWER_RUNNING":
                     print(
-                        f"[Stage 3/{total_phases}] Running 3-round steady-state workload (576 windows) & TI INA226 PMBus PL7 sampling...",
+                        f"[Stage {total_phases - 1}/{total_phases}] Running 3-round steady-state workload (576 windows) & TI INA226 PMBus PL7 sampling...",
                         flush=True,
                     )
             elif line.startswith("SPK_POWER_STAGE "):
@@ -959,9 +1281,25 @@ def run_ethernet_flow(
     is_full_50k = (total_images == 50000)
     golden_match = (res_sha256 == GOLDEN_RESULTS_SHA256) if is_full_50k else None
 
+    sync_power = (
+        summarize_sync_power(
+            hdr=sync_hdr,
+            recs=sync_recs,
+            total_images=total_images,
+            interior_fps=interior_fps,
+            interior_gops=interior_gops,
+            full_cont_fps=full_cont_fps,
+            full_cont_gops=full_cont_gops,
+        )
+        if not args.skip_power
+        else None
+    )
+    if sync_recs:
+        write_sync_power_csv(sync_csv_path, sync_recs, include_pass=False)
+
     steady_power: dict | None = None
     v4_bin = out_dir / "steady_v4.bin"
-    if not args.skip_power and v4_bin.is_file():
+    if need_legacy_v4 and v4_bin.is_file():
         steady_power = parse_steady_and_pl_power(v4_bin.read_bytes(), pl_clock_hz)
 
     actual_build = f"0x{final_ack.pl_build_id:08x}"
@@ -984,7 +1322,8 @@ def run_ethernet_flow(
         total_wall_s,
         "run",
         sweep_s,
-        None if args.skip_power else power_s,
+        power_s if need_legacy_v4 else (preheat_wall_s if preheat_min > 0.0 else None),
+        extra_label="pwr" if need_legacy_v4 else "preheat",
     )
     report_lines: list[str] = [
         SEP,
@@ -1002,12 +1341,21 @@ def run_ethernet_flow(
             "Stream Diagnostics",
             f"STARVE_CYCLES = {final_ack.starve_cycles} | RESULT_BP = {final_ack.result_bp_cycles} | FAULT = {actual_fault}",
         ),
+    ]
+    if preheat_min > 0.0:
+        report_lines.append(
+            kv_line(
+                "Thermal Preheat",
+                f"{preheat_wall_s / 60.0:.2f} min continuous ({preheat_passes} passes, {preheat_total_images:,} imgs, 0 JTAG gap)",
+            )
+        )
+    report_lines.extend([
         SUBSEP,
         kv_line(
             "Top-1 Accuracy",
             f"{final_hits:,} / {total_images:,} ({final_acc_pct:.2f}%) | Index Sequence Exact = {rec_check['index_sequence_exact']}",
         ),
-    ]
+    ])
 
     if is_full_50k:
         sha_verdict = (
@@ -1031,20 +1379,55 @@ def run_ethernet_flow(
         ),
     ])
 
-    if steady_power is not None:
+    if sync_power is not None:
+        sl_p = sync_power["P_PL7_slope_mW_per_min"]
+        sl_t = sync_power["T_PL_slope_C_per_min"]
+        sl_p_str = f"{sl_p:+.1f} mW/min (t={sync_power['P_PL7_slope_t_stat']:.2f})" if sl_p is not None else "n/a"
+        sl_t_str = f"{sl_t:+.3f} C/min (t={sync_power['T_PL_slope_t_stat']:.2f})" if sl_t is not None else "n/a"
+        report_lines.extend([
+            SUBSEP,
+            kv_line(
+                "Sync Power Samples",
+                f"n={sync_power['interior_samples']} interior ({sync_power['total_records']} total @ 1 Hz) | "
+                f"INA226 cfg={sync_power['ina_cfg_ok_mask']} | i2c_err={sync_power['i2c_err_reads']}",
+            ),
+            kv_line(
+                "Measured PL7 Power",
+                f"{sync_power['P_PL7_W_mean']:.3f} +/- {sync_power['P_PL7_W_std']:.3f} W "
+                f"(95% CI +/- {sync_power['P_PL7_W_ci95']:.3f} W) | {sync_power['mJ_per_img_PL7_interior']:.2f} mJ/img",
+            ),
+            kv_line(
+                "Measured PL7 Eff.",
+                f"{sync_power['GOPS_W_PL7_interior']:.2f} GOPS/W (interior) | "
+                f"{sync_power['GOPS_W_PL7_full_dataset']:.2f} GOPS/W (full {total_images:,}-img mean)",
+            ),
+            kv_line(
+                "Core VCCINT Power",
+                f"{sync_power['P_VCCINT_W_mean']:.3f} +/- {sync_power['P_VCCINT_W_std']:.3f} W | "
+                f"{sync_power['GOPS_W_VCCINT']:.2f} GOPS/W | {sync_power['mJ_per_img_VCCINT']:.2f} mJ/img",
+            ),
+            kv_line(
+                "PS+PL 17-Rail Power",
+                f"{sync_power['P_PSPL17_W_mean']:.3f} W (PS10={sync_power['P_PS10_W_mean']:.3f}W + PL7={sync_power['P_PL7_W_mean']:.3f}W) | "
+                f"{sync_power['GOPS_W_PSPL17']:.2f} GOPS/W",
+            ),
+            kv_line(
+                "SYSMON Die Temp",
+                f"T_PL={sync_power['T_PL_C_mean']:.2f} +/- {sync_power['T_PL_C_std']:.2f} C "
+                f"({sync_power['T_PL_C_first']:.2f}->{sync_power['T_PL_C_last']:.2f} C) | T_PS={sync_power['T_PS_C_mean']:.2f} C",
+            ),
+            kv_line("Thermal Drift", f"PL7: {sl_p_str} | T_PL: {sl_t_str}"),
+            *format_rail_lines(sync_power["pl7_rail_mean_W"]),
+        ])
+    elif steady_power is not None:
         pl7_m = steady_power["P_PL7_W_mean"]
         pl7_sd = steady_power["P_PL7_W_std"]
-        vcc_m = steady_power["P_VCCINT_W_mean"]
-        vcc_sd = steady_power["P_VCCINT_W_std"]
         live_eff_pl7 = interior_gops / pl7_m if pl7_m > 0 else 0.0
         live_mj_pl7 = 1000.0 * pl7_m / interior_fps if interior_fps > 0 else 0.0
-        live_eff_vcc = interior_gops / vcc_m if vcc_m > 0 else 0.0
-        live_mj_vcc = 1000.0 * vcc_m / interior_fps if interior_fps > 0 else 0.0
         eff_pl7_sd = steady_power["GOPS_W_PL7_std"]
 
         pl7_sd_str = f" +/- {pl7_sd:.3f}" if pl7_sd is not None else ""
         eff_sd_str = f" +/- {eff_pl7_sd:.2f}" if eff_pl7_sd is not None else ""
-        vcc_sd_str = f" +/- {vcc_sd:.3f}" if vcc_sd is not None else ""
 
         report_lines.extend([
             kv_line("Measured PL7 Power", f"{pl7_m:.3f}{pl7_sd_str} W (TI INA226 7-rail PL) | {live_mj_pl7:.2f} mJ/img"),
@@ -1058,8 +1441,12 @@ def run_ethernet_flow(
         SUBSEP,
         kv_line("Report JSON", disp_rel_path(report_json_path)),
         kv_line("Report Text", disp_rel_path(report_txt_path)),
-        SEP,
     ])
+    if sync_csv_path.is_file():
+        report_lines.append(kv_line("Sync Power CSV", disp_rel_path(sync_csv_path)))
+    if preheat_csv_path.is_file():
+        report_lines.append(kv_line("Preheat Power CSV", disp_rel_path(preheat_csv_path)))
+    report_lines.append(SEP)
 
     report_block = "\n".join(report_lines)
     print(report_block, flush=True)
@@ -1069,6 +1456,15 @@ def run_ethernet_flow(
         "experiment_start_time": exp_start_dt.strftime("%Y-%m-%d %H:%M:%S"),
         "experiment_end_time": exp_end_dt.strftime("%Y-%m-%d %H:%M:%S"),
         "total_wall_seconds": round(total_wall_s, 2),
+        "preheat": {
+            "target_minutes": preheat_min,
+            "actual_seconds": round(preheat_wall_s, 2),
+            "passes": preheat_passes,
+            "total_images": preheat_total_images,
+            "samples": len(preheat_recs),
+        }
+        if preheat_min > 0.0
+        else None,
         "transport": {
             "mode": "gigabit_ethernet_ring_stream" if final_ack.mode == 1 else "gigabit_ethernet_16img_fallback",
             "nic_name": link.nic_name,
@@ -1113,36 +1509,68 @@ def run_ethernet_flow(
             "interior_steady_fps": round(interior_fps, 4),
             "interior_steady_gops": round(interior_gops, 4),
         },
-        "steady_state_performance_and_pl_power": {
-            "steady_cycles_per_img": round(interior_steady_cyc, 2),
-            "ina226_window_steady_cycles_per_img": round(steady_power["steady_cycles_per_img_mean"], 2),
-            "steady_fps": round(interior_fps, 4),
-            "steady_gops": round(interior_gops, 4),
-            "pl_power_PL7_W": round(steady_power["P_PL7_W_mean"], 4),
-            "pl_power_PL7_W_std": round(steady_power["P_PL7_W_std"], 4)
-            if steady_power["P_PL7_W_std"] is not None
-            else None,
-            "GOPS_per_W_PL7": round(interior_gops / steady_power["P_PL7_W_mean"], 4),
-            "GOPS_per_W_PL7_ina226_window": round(steady_power["GOPS_W_PL7_mean"], 4),
-            "GOPS_per_W_PL7_std": round(steady_power["GOPS_W_PL7_std"], 4)
-            if steady_power["GOPS_W_PL7_std"] is not None
-            else None,
-            "mJ_per_image_PL7": round(1000.0 * steady_power["P_PL7_W_mean"] / interior_fps, 4),
-            "pl_core_power_VCCINT_W": round(steady_power["P_VCCINT_W_mean"], 4),
-            "GOPS_per_W_VCCINT": round(interior_gops / steady_power["P_VCCINT_W_mean"], 4),
-            "mJ_per_image_VCCINT": round(1000.0 * steady_power["P_VCCINT_W_mean"] / interior_fps, 4),
-            "pl7_rail_mean_W": steady_power["pl7_rail_mean_W"],
-            "measured_rounds": steady_power["measured_rounds"],
-            "protocol_status": steady_power["protocol_status"],
-            "power_measurement_wall_seconds": power_s,
-        }
-        if steady_power is not None
-        else None,
+        "synchronous_full_dataset_power": sync_power,
+        "steady_state_performance_and_pl_power": (
+            {
+                "steady_cycles_per_img": round(interior_steady_cyc, 2),
+                "steady_fps": round(interior_fps, 4),
+                "steady_gops": round(interior_gops, 4),
+                "pl_power_PL7_W": round(sync_power["P_PL7_W_mean"], 4),
+                "pl_power_PL7_W_std": round(sync_power["P_PL7_W_std"], 4),
+                "pl_power_PL7_W_ci95": round(sync_power["P_PL7_W_ci95"], 4),
+                "GOPS_per_W_PL7": round(sync_power["GOPS_W_PL7_interior"], 4),
+                "GOPS_per_W_PL7_full_dataset": round(sync_power["GOPS_W_PL7_full_dataset"], 4),
+                "GOPS_per_W_PL7_std": round(sync_power["GOPS_W_PL7_std"], 4),
+                "mJ_per_image_PL7": round(sync_power["mJ_per_img_PL7_interior"], 4),
+                "pl_core_power_VCCINT_W": round(sync_power["P_VCCINT_W_mean"], 4),
+                "GOPS_per_W_VCCINT": round(sync_power["GOPS_W_VCCINT"], 4),
+                "mJ_per_image_VCCINT": round(sync_power["mJ_per_img_VCCINT"], 4),
+                "ps_power_PS10_W": round(sync_power["P_PS10_W_mean"], 4),
+                "ps_pl_power_17rail_W": round(sync_power["P_PSPL17_W_mean"], 4),
+                "GOPS_per_W_PSPL17": round(sync_power["GOPS_W_PSPL17"], 4),
+                "T_PL_C_mean": round(sync_power["T_PL_C_mean"], 3),
+                "T_PS_C_mean": round(sync_power["T_PS_C_mean"], 3),
+                "pl7_rail_mean_W": sync_power["pl7_rail_mean_W"],
+                "interior_samples": sync_power["interior_samples"],
+                "protocol_status": sync_power["protocol_status"],
+            }
+            if sync_power is not None
+            else (
+                {
+                    "steady_cycles_per_img": round(interior_steady_cyc, 2),
+                    "ina226_window_steady_cycles_per_img": round(steady_power["steady_cycles_per_img_mean"], 2),
+                    "steady_fps": round(interior_fps, 4),
+                    "steady_gops": round(interior_gops, 4),
+                    "pl_power_PL7_W": round(steady_power["P_PL7_W_mean"], 4),
+                    "pl_power_PL7_W_std": round(steady_power["P_PL7_W_std"], 4)
+                    if steady_power["P_PL7_W_std"] is not None
+                    else None,
+                    "GOPS_per_W_PL7": round(interior_gops / steady_power["P_PL7_W_mean"], 4),
+                    "GOPS_per_W_PL7_ina226_window": round(steady_power["GOPS_W_PL7_mean"], 4),
+                    "GOPS_per_W_PL7_std": round(steady_power["GOPS_W_PL7_std"], 4)
+                    if steady_power["GOPS_W_PL7_std"] is not None
+                    else None,
+                    "mJ_per_image_PL7": round(1000.0 * steady_power["P_PL7_W_mean"] / interior_fps, 4),
+                    "pl_core_power_VCCINT_W": round(steady_power["P_VCCINT_W_mean"], 4),
+                    "GOPS_per_W_VCCINT": round(interior_gops / steady_power["P_VCCINT_W_mean"], 4),
+                    "mJ_per_image_VCCINT": round(1000.0 * steady_power["P_VCCINT_W_mean"] / interior_fps, 4),
+                    "pl7_rail_mean_W": steady_power["pl7_rail_mean_W"],
+                    "measured_rounds": steady_power["measured_rounds"],
+                    "protocol_status": steady_power["protocol_status"],
+                    "power_measurement_wall_seconds": power_s,
+                }
+                if steady_power is not None
+                else None
+            )
+        ),
         "artifacts": {
             "report_json": str(report_json_path),
             "report_txt": str(report_txt_path),
             "results_bin": str(res_bin),
             "img_cycles64_bin": str(cyc64_bin),
+            "sync_power_raw_bin": str(sync_raw_bin) if sync_raw_bin.is_file() else None,
+            "sync_power_csv": str(sync_csv_path) if sync_csv_path.is_file() else None,
+            "preheat_power_csv": str(preheat_csv_path) if preheat_csv_path.is_file() else None,
             "steady_v4_bin": str(v4_bin) if v4_bin.is_file() else None,
             "raw_jtag_log": str(raw_log_path),
         },
@@ -1163,7 +1591,7 @@ def main() -> int:
     ap.add_argument("--version", default=None, help="Select a named circuit version (e.g., zcu102_300mhz)")
     ap.add_argument("--latest", action="store_true", help="Auto-select the most recent signed-off .bit bitstream on disk")
     ap.add_argument("--bit", type=Path, default=None, help="Path to an explicit .bit bitstream file (auto-reads REG_BUILD_ID)")
-    ap.add_argument("--build-id", default=None, help="Expected hardware REG_BUILD_ID (e.g., 0x26122611, or 'auto')")
+    ap.add_argument("--build-id", default=None, help="Expected hardware REG_BUILD_ID (e.g., 0x26120901, or 'auto')")
     ap.add_argument("--clock-mhz", type=float, default=None, help="PL core clock frequency in MHz (default: 300.0)")
     ap.add_argument("--every", type=int, default=5000, help="Progress print interval in images (default: 5000, includes 0/N row)")
     ap.add_argument(
@@ -1183,7 +1611,9 @@ def main() -> int:
     ap.add_argument("--chunks", type=int, default=5000, help="[SD] Number of chunks to evaluate (default: 5000 x 10 = 50,000)")
     ap.add_argument("--per-chunk", type=int, default=10, help="[SD] Images per chunk (default: 10)")
     ap.add_argument("--out-dir", type=Path, default=None, help="Output directory for prediction & power reports")
-    ap.add_argument("--skip-power", action="store_true", help="Skip the 3-round TI INA226 steady-state PL7 power sweep")
+    ap.add_argument("--preheat-min", type=float, default=0.0, help="[ETH] Continuous full-load thermal preheat duration in minutes before measured inference (default: 0)")
+    ap.add_argument("--legacy-v4-power", action="store_true", help="[ETH] Also run legacy 3-round JTAG steady_diag_v4_r6.elf power sweep after Ethernet run")
+    ap.add_argument("--skip-power", action="store_true", help="Skip power measurement/reporting")
     ap.add_argument("--allow-non-golden", action="store_true", help="Do not fail exit code if predictions differ from MATLAB golden SHA-256 (default behavior)")
     ap.add_argument("--strict-golden", action="store_true", help="Exit with code 3 if 50,000-image predictions differ from MATLAB golden SHA-256")
     ap.add_argument("--list-versions", action="store_true", help="List registered circuit versions and auto-discovered bitstreams")

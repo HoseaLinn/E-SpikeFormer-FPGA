@@ -1,13 +1,7 @@
-/* spikformer_regs.h - ZCU102 300 MHz control-window ABI (v8 p24 shell).
+/* spikformer_regs.h - ZCU102 300 MHz control-window ABI (p24 shell + streaming ring).
  *
  * Control window: 0xA000_0000 .. 0xA000_0FFF (4 KiB), M_AXI_HPM0_FPD.
  * DDR window    : 0x0000_0000 .. 0x3FFF_FFFF via S_AXI_HP0_FPD.
- *
- * The shell never writes DDR: software loads dense-packed 3-bit images
- * (IMAGE_BYTES = 0x31000) plus the model payload regions, clears the shell,
- * sets F23_MASK = 31 (Conv F23 enabled, TF program-61 F23 disabled) and
- * TF_SUPPORT_SCOPE = 1, programs REG_IMAGE_BASE / campaign descriptors, then
- * writes CONTROL[2:0] = 3'b001 to start.
  */
 #ifndef SPIKFORMER_REGS_H
 #define SPIKFORMER_REGS_H

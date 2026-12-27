@@ -28,6 +28,7 @@ module v5_rgb_stem16_tap4_datapath #(
     input  logic position_start,
     input  logic [OUT_C*BW_ACC-1:0] bias_vec,
     output logic position_busy,
+    output logic accumulation_done,     // result_valid follows two clocks later
 
     input  logic group_valid,
     output logic group_ready,
@@ -131,6 +132,7 @@ module v5_rgb_stem16_tap4_datapath #(
     logic quantized_valid_q;
 
     assign position_busy = position_active_q;
+    assign accumulation_done = final_valid_q;
     assign group_ready = position_active_q && !input_closed_q && !clear;
     assign accept_group = group_valid && group_ready;
 

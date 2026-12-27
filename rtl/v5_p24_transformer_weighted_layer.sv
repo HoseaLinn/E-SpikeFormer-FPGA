@@ -343,18 +343,11 @@ module v5_p24_transformer_weighted_layer #(
     // demand-fetch weight port.  The counter is tied to zero by construction.
     output logic [63:0] legacy_demand_ddr_requests,
 
-    // Compact-weight AXI4 read master, 64-bit data path.
-    output logic [AXI_ADDR_W-1:0] m_axi_araddr,
-    output logic [7:0] m_axi_arlen,
-    output logic [2:0] m_axi_arsize,
-    output logic [1:0] m_axi_arburst,
-    output logic m_axi_arvalid,
-    input  logic m_axi_arready,
-    input  logic [63:0] m_axi_rdata,
-    input  logic [1:0] m_axi_rresp,
-    input  logic m_axi_rvalid,
-    input  logic m_axi_rlast,
-    output logic m_axi_rready
+    // Transformer weights in sequential execution order.
+    input  logic tf_stream_flush,
+    input  logic tf_stream_valid,
+    output logic tf_stream_ready,
+    input  logic [127:0] tf_stream_data
 `ifdef V5_SIM_ASSERTS
 
     // Simulation-only deterministic backpressure injection.  The tri0 default
@@ -376,12 +369,12 @@ module v5_p24_transformer_weighted_layer #(
     logic  endpoint_stage_weight_valid;
     logic  endpoint_stage_weight_ready;
     wire  private_stage_weight_ready;
-    logic [63:0] endpoint_stage_weight_data;
+    logic [127:0] endpoint_stage_weight_data;
     logic  endpoint_stage_weight_last;
     logic  endpoint_stage_bias_valid;
     logic  endpoint_stage_bias_ready;
     wire  private_stage_bias_ready;
-    logic [63:0] endpoint_stage_bias_data;
+    logic [127:0] endpoint_stage_bias_data;
     logic  endpoint_stage_bias_last;
     logic  endpoint_stage_done;
     wire  private_stage_done;
@@ -636,9 +629,7 @@ module v5_p24_transformer_weighted_layer #(
     logic streamer_copy_active;
     logic streamer_busy;
 
-    localparam integer DDR_DRAIN_COUNT_W =
-        (MAX_OUTSTANDING_BURSTS <= 1) ? 1 : $clog2(MAX_OUTSTANDING_BURSTS+1);
-    logic streamer_fault_reset_q,ddr_fault_drain_q;
+    logic streamer_fault_reset_q;
     logic streamer_fault_reset_tail_q;
     (* keep = "true", equivalent_register_removal = "no", shreg_extract = "no" *)
     logic streamer_reset_active_q;
@@ -662,33 +653,6 @@ module v5_p24_transformer_weighted_layer #(
             clear_cancel_busy_q <= clear_fire || streamer_fault_reset_q;
         end
     end
-    logic [DDR_DRAIN_COUNT_W-1:0] physical_bursts_pending_q;
-    logic ar_slot_valid_q;
-    logic [AXI_ADDR_W-1:0] ar_slot_addr_q;
-    logic [7:0] ar_slot_len_q;
-    logic [2:0] ar_slot_size_q;
-    logic [1:0] ar_slot_burst_q;
-    wire [AXI_ADDR_W-1:0] streamer_axi_araddr;
-    wire [7:0] streamer_axi_arlen;
-    wire [2:0] streamer_axi_arsize;
-    wire [1:0] streamer_axi_arburst;
-    wire streamer_axi_arvalid,streamer_axi_arready;
-    wire streamer_axi_rvalid,streamer_axi_rready;
-    // At cancellation, preserve a response already offered to the internal
-    // reader. Physical DDR draining is owned by the outer AR/pending ledger.
-    logic canceled_rsp_valid_q;
-    logic [63:0] canceled_rsp_data_q;
-    logic [1:0] canceled_rsp_resp_q;
-    logic canceled_rsp_last_q;
-    wire [63:0] streamer_axi_rdata;
-    wire [1:0] streamer_axi_rresp;
-    wire streamer_axi_rlast;
-    wire physical_ar_fire=m_axi_arvalid&&m_axi_arready;
-    wire physical_burst_retire=m_axi_rvalid&&m_axi_rready&&m_axi_rlast;
-    wire streamer_ar_fire=streamer_axi_arvalid&&streamer_axi_arready;
-    wire physical_ddr_drained=ddr_fault_drain_q&&
-        physical_bursts_pending_q==0&&!ar_slot_valid_q;
-
     logic streamer_rst_n;
     logic streamer_clear;
     logic streamer_fault;
@@ -1020,7 +984,7 @@ module v5_p24_transformer_weighted_layer #(
     end
     // Cancellation owns both routes until endpoint/transport cleanup commits.
     wire external_route_admitted = !private_mode_q && !clear_cancel_busy_q &&
-        !ddr_fault_drain_q;
+        1'b1;
     assign private_linear_active = private_mode_q;
     assign external_compute_stage_begin_valid = external_route_admitted && endpoint_stage_begin_valid;
     assign endpoint_stage_begin_ready = private_mode_q ? private_stage_begin_ready : external_compute_stage_begin_ready;
@@ -1029,11 +993,11 @@ module v5_p24_transformer_weighted_layer #(
     assign external_compute_stage_begin_tile_tag = endpoint_stage_begin_tile_tag;
     assign external_compute_stage_weight_valid = external_route_admitted && endpoint_stage_weight_valid;
     assign endpoint_stage_weight_ready = private_mode_q ? private_stage_weight_ready : external_compute_stage_weight_ready;
-    assign external_compute_stage_weight_data = endpoint_stage_weight_data;
+    assign external_compute_stage_weight_data = '0;   // every layer runs on the private array
     assign external_compute_stage_weight_last = endpoint_stage_weight_last;
     assign external_compute_stage_bias_valid = external_route_admitted && endpoint_stage_bias_valid;
     assign endpoint_stage_bias_ready = private_mode_q ? private_stage_bias_ready : external_compute_stage_bias_ready;
-    assign external_compute_stage_bias_data = endpoint_stage_bias_data;
+    assign external_compute_stage_bias_data = '0;
     assign external_compute_stage_bias_last = endpoint_stage_bias_last;
     assign endpoint_stage_done = private_mode_q ? private_stage_done : external_compute_stage_done;
     assign endpoint_stage_active = private_mode_q ? private_stage_active : external_compute_stage_active;
@@ -1297,7 +1261,7 @@ module v5_p24_transformer_weighted_layer #(
          // its current AXI refill faults.  L_FAULT clear deliberately resets
          // the complete streamer below, so waiting for streamer_busy to drop
          // here would deadlock the recovery handshake.
-         ((state_q == L_FAULT) && physical_ddr_drained));
+         (state_q == L_FAULT));
     assign clear_ready = rst_n && !clear_cancel_busy_q && !tf_priv_clear_busy &&
                          shell_clear_state_safe && shell_clear_admit_q;
     assign clear_fire = clear && clear_ready;
@@ -1314,87 +1278,12 @@ module v5_p24_transformer_weighted_layer #(
             shell_clear_admit_q <= shell_clear_admit_c;
     end
 
-    // Own every externally offered AR descriptor in a registered slot. A
-    // fail-stop reader may cancel its private request, but cannot retract an
-    // offer already visible to the PS. The slot retires before fault clear.
-    assign streamer_axi_arready=rst_n&&!ddr_fault_drain_q&&
-        !streamer_reset_active&&!ar_slot_valid_q;
-    assign m_axi_arvalid=rst_n&&ar_slot_valid_q;
-    assign m_axi_araddr=ar_slot_addr_q;
-    assign m_axi_arlen=ar_slot_len_q;
-    assign m_axi_arsize=ar_slot_size_q;
-    assign m_axi_arburst=ar_slot_burst_q;
-    // Discard only canceled physical responses. Internal reader accounting
-    // is reset after every external burst has retired, never in mid-burst.
-    // A held internal VALID may not disappear when the outer layer takes
-    // over physical draining. Keep its payload until acceptance or the
-    // existing post-drain internal reset; no new canceled beat is offered.
-    assign streamer_axi_rvalid=ddr_fault_drain_q ? canceled_rsp_valid_q : m_axi_rvalid;
-    assign streamer_axi_rdata=ddr_fault_drain_q ? canceled_rsp_data_q : m_axi_rdata;
-    assign streamer_axi_rresp=ddr_fault_drain_q ? canceled_rsp_resp_q : m_axi_rresp;
-    assign streamer_axi_rlast=ddr_fault_drain_q ? canceled_rsp_last_q : m_axi_rlast;
-    always_ff @(posedge clk) begin
-        if (!rst_n || streamer_reset_active)
-            canceled_rsp_valid_q <= 1'b0;
-        else if ((state_q == L_FAULT) && !ddr_fault_drain_q) begin
-            canceled_rsp_valid_q <= m_axi_rvalid && !streamer_axi_rready;
-        end else if (ddr_fault_drain_q && canceled_rsp_valid_q && streamer_axi_rready)
-            canceled_rsp_valid_q <= 1'b0;
-    end
-    // Payload has no reset fanout and is observed only under owned VALID.
-    always_ff @(posedge clk) begin
-        if ((state_q == L_FAULT) && !ddr_fault_drain_q) begin
-            canceled_rsp_data_q <= m_axi_rdata;
-            canceled_rsp_resp_q <= m_axi_rresp;
-            canceled_rsp_last_q <= m_axi_rlast;
-        end
-    end
-    assign m_axi_rready=rst_n&&(ddr_fault_drain_q?
-        (physical_bursts_pending_q!=0||physical_ar_fire):streamer_axi_rready);
     assign streamer_rst_n=rst_n&&!streamer_reset_active_rst_q;
     assign streamer_clear=clear_fire&&(state_q!=L_FAULT);
-    always_ff @(posedge clk)begin
-        if(!rst_n)begin
-            ar_slot_valid_q<=0;physical_bursts_pending_q<=0;
-            ddr_fault_drain_q<=0;streamer_fault_reset_q<=0;
-        end else begin
-            streamer_fault_reset_q<=clear_fire&&(state_q==L_FAULT);
-            if(state_q==L_FAULT)ddr_fault_drain_q<=1;
-            else if(streamer_fault_reset_q)ddr_fault_drain_q<=0;
-            if(physical_ar_fire)ar_slot_valid_q<=0;
-            if(streamer_ar_fire)begin
-                ar_slot_valid_q<=1;ar_slot_addr_q<=streamer_axi_araddr;
-                ar_slot_len_q<=streamer_axi_arlen;ar_slot_size_q<=streamer_axi_arsize;
-                ar_slot_burst_q<=streamer_axi_arburst;
-            end
-            case({physical_ar_fire,physical_burst_retire})
-                2'b10:physical_bursts_pending_q<=physical_bursts_pending_q+1'b1;
-                2'b01:physical_bursts_pending_q<=physical_bursts_pending_q-1'b1;
-                default:;
-            endcase
-        end
-    end
-`ifdef V5_SIM_ASSERTS
-    assert property(@(posedge clk)disable iff(!rst_n)
-        m_axi_arvalid&&!m_axi_arready |=> m_axi_arvalid&&
-        $stable({m_axi_araddr,m_axi_arlen,m_axi_arsize,m_axi_arburst}))
-        else $fatal(1,"TF_DDR_CANCEL_RETRACTED_AR");
-    always_ff @(posedge clk)if(rst_n)begin
-        if(physical_burst_retire&&physical_bursts_pending_q==0&&!physical_ar_fire)
-            $fatal(1,"TF_DDR_RESPONSE_WITHOUT_OWNED_BURST");
-        if(physical_ar_fire&&!physical_burst_retire&&
-           physical_bursts_pending_q==DDR_DRAIN_COUNT_W'(MAX_OUTSTANDING_BURSTS))
-            $fatal(1,"TF_DDR_OUTSTANDING_OVERFLOW");
-        if(clear_fire&&state_q==L_FAULT&&!physical_ddr_drained)
-            $fatal(1,"TF_DDR_CLEAR_BEFORE_DRAIN");
-        if(streamer_fault_reset_q&&!physical_ddr_drained)
-            $fatal(1,"TF_DDR_RESET_BEFORE_DRAIN");
-        if(!shell_busy && !shell_clear_ready)
-            $fatal(1,"TF_SHELL_IDLE_NOT_CLEAR_READY");
-    end
-`endif
+    always_ff @(posedge clk) streamer_fault_reset_q <= rst_n && clear_fire && (state_q==L_FAULT);
+
     assign layer_start_ready = local_active_ok && !layer_fault && !clear_cancel_busy_q &&
-        !tf_priv_clear_busy && !ddr_fault_drain_q &&
+        !tf_priv_clear_busy &&
         requested_resident_consumer_count_valid_c &&
         requested_context_slot_valid_c &&
         (!layer_residual_add || requested_identity_context_valid_c) &&
@@ -1820,96 +1709,7 @@ module v5_p24_transformer_weighted_layer #(
 
     generate
         if (USE_EXTERNAL_COMPUTE == 0) begin : g_internal_weight_streamer
-            v5_p24_compact_tile_streamer #(
-                .PE_COUNT(PE_COUNT), .LANES(LANES),
-                .BW_W(BW_W), .BW_BIAS(BW_BIAS),
-                .MAX_GROUPS(MAX_GROUPS), .AXI_ADDR_W(AXI_ADDR_W),
-                .MAX_BURST_BEATS(MAX_BURST_BEATS),
-                .TILE_TAG_W(TILE_TAG_W),
-                .ENABLE_RELEASE_ACTIVATE_COISSUE(
-                    ENABLE_G3_LIFETIME_RESIDENT_COSCHED)
-            ) u_weight_streamer (
-                .clk(clk), .rst_n(streamer_rst_n), .clear(streamer_clear),
-                .descriptor_valid(streamer_descriptor_valid),
-                .descriptor_ready(streamer_descriptor_ready),
-                .descriptor_weight_addr(descriptor_weight_addr_q),
-                .descriptor_bias_addr(descriptor_bias_addr_q),
-                .descriptor_group_count(group_count_q),
-                .descriptor_output_count(descriptor_output_count),
-                .descriptor_tile_tag(descriptor_tag_q),
-                .descriptor_occupancy(streamer_descriptor_occupancy),
-                .tile_release_valid(streamer_release_valid),
-                .tile_release_ready(streamer_release_ready),
-                .tile_release_tag(compute_tag_q),
-                .release_activate_opportunity(
-                    streamer_release_activate_opportunity),
-                .release_activate_commit(streamer_release_activate_commit),
-                .replay_req_valid(shell_weight_req_valid),
-                .replay_req_ready(shell_weight_req_ready),
-                .replay_req_group(shell_weight_req_group),
-                .replay_rsp_valid(shell_weight_rsp_valid),
-                .replay_rsp_ready(shell_weight_rsp_ready),
-                .replay_rsp_weight(shell_weight_rsp_weight),
-                .replay_rsp_bias(shell_weight_rsp_bias),
-                .replay_rsp_pe_mask(shell_weight_rsp_pe_mask),
-                .replay_rsp_group(shell_weight_rsp_group),
-                .replay_rsp_last_group(shell_weight_rsp_last_group),
-                .replay_rsp_tile_tag(shell_weight_rsp_tile_tag),
-                .active_valid(streamer_active_valid),
-                .active_pe_mask(streamer_active_pe_mask),
-                .active_group_count(streamer_active_group_count),
-                .active_tile_tag(streamer_active_tile_tag),
-                .publish_valid(streamer_publish_valid),
-                .publish_pe_mask(streamer_publish_pe_mask),
-                .publish_group_count(streamer_publish_group_count),
-                .publish_tile_tag(streamer_publish_tile_tag),
-                .tile_activated(streamer_tile_activated),
-                .refill_active(streamer_refill_active),
-                .staged_ready(streamer_staged_ready),
-                .copy_active(streamer_copy_active), .busy(streamer_busy),
-                .fault(streamer_fault),
-                .reader_fault(streamer_reader_fault),
-                .buffer_protocol_fault(streamer_buffer_fault),
-                .streamer_protocol_fault(streamer_protocol_fault),
-                .descriptors_accepted(unused64[19]),
-                .descriptors_launched(unused64[20]),
-                .tiles_activated(unused64[21]),
-                .tiles_released(unused64[22]),
-                .refill_replay_overlap_cycles(unused64[23]),
-                .refill_replay_overlap_requests(unused64[24]),
-                .staged_wait_release_cycles(unused64[25]),
-                .descriptor_full_stall_cycles(unused64[26]),
-                .refills_completed(unused64[27]),
-                .reader_commands_accepted(unused64[28]),
-                .reader_bursts_issued(unused64[29]),
-                .reader_beats_forwarded(unused64[30]),
-                .staged_weight_records(unused64[31]),
-                .copied_records(unused64[32]),
-                .replay_requests(unused64[33]),
-                .m_axi_araddr(streamer_axi_araddr), .m_axi_arlen(streamer_axi_arlen),
-                .m_axi_arsize(streamer_axi_arsize),
-                .m_axi_arburst(streamer_axi_arburst),
-                .m_axi_arvalid(streamer_axi_arvalid),
-                .m_axi_arready(streamer_axi_arready),
-                .m_axi_rdata(streamer_axi_rdata), .m_axi_rresp(streamer_axi_rresp),
-                .m_axi_rvalid(streamer_axi_rvalid), .m_axi_rlast(streamer_axi_rlast),
-                .m_axi_rready(streamer_axi_rready)
-            );
-
-            assign endpoint_stage_begin_valid = 1'b0;
-            assign endpoint_stage_begin_group_count = '0;
-            assign endpoint_stage_begin_output_count = '0;
-            assign endpoint_stage_begin_tile_tag = '0;
-            assign endpoint_stage_weight_valid = 1'b0;
-            assign endpoint_stage_weight_data = '0;
-            assign endpoint_stage_weight_last = 1'b0;
-            assign endpoint_stage_bias_valid = 1'b0;
-            assign endpoint_stage_bias_data = '0;
-            assign endpoint_stage_bias_last = 1'b0;
-            assign endpoint_activate_valid = 1'b0;
-            assign endpoint_activate_unowned_valid = 1'b0;
-            assign external_streamer_active_group_count = '0;
-            assign streamer_local_endpoint_fault = streamer_fault;
+            initial $fatal(1, "V13_REQUIRES_EXTERNAL_COMPUTE");
         end else begin : g_external_weight_streamer
             v5_p24_transformer_external_weight_streamer #(
                 .PE_COUNT(PE_COUNT), .LANES(LANES), .BW_W(BW_W),
@@ -1988,14 +1788,8 @@ module v5_p24_transformer_weighted_layer #(
                 .reader_commands_accepted(unused64[28]),
                 .reader_bursts_issued(unused64[29]),
                 .reader_beats_forwarded(unused64[30]),
-                .m_axi_araddr(streamer_axi_araddr), .m_axi_arlen(streamer_axi_arlen),
-                .m_axi_arsize(streamer_axi_arsize),
-                .m_axi_arburst(streamer_axi_arburst),
-                .m_axi_arvalid(streamer_axi_arvalid),
-                .m_axi_arready(streamer_axi_arready),
-                .m_axi_rdata(streamer_axi_rdata), .m_axi_rresp(streamer_axi_rresp),
-                .m_axi_rvalid(streamer_axi_rvalid), .m_axi_rlast(streamer_axi_rlast),
-                .m_axi_rready(streamer_axi_rready)
+                .tf_stream_flush(tf_stream_flush), .tf_stream_valid(tf_stream_valid),
+        .tf_stream_ready(tf_stream_ready), .tf_stream_data(tf_stream_data)
             );
 
             assign streamer_active_group_count =
@@ -2364,9 +2158,7 @@ module v5_p24_transformer_weighted_layer #(
                 if (streamer_refill_active && shell_busy)
                     refill_compute_overlap_cycles <=
                         refill_compute_overlap_cycles + 64'd1;
-                if (m_axi_arvalid && m_axi_arready)
-                    axi_read_commands <= axi_read_commands + 64'd1;
-                if (m_axi_rvalid && m_axi_rready)
+                if (tf_stream_valid && tf_stream_ready)
                     axi_read_beats <= axi_read_beats + 64'd1;
 
                 if (shell_done)

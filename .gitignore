@@ -22,7 +22,6 @@ fsm_encoding.os
 *.wdb
 *.pb
 *.rpt
-!verification/**/*.rpt
 *.jou
 *.log
 *.tmp

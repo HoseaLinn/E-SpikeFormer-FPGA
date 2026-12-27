@@ -577,11 +577,22 @@ static uint32_t g_sample_offset=0, g_sample_base=CAMPAIGN_BASE, g_check_sample=0
 
 static void pl_start_continuous(void)
 {
+    uint32_t use_ring = (g_cfg_cnt > 16u && pl_rd(SPK_REG_STREAM_MAGIC) == SPK_STREAM_MAGIC_VALUE) ? 1u : 0u;
     uint32_t last = g_sample_base + (g_cfg_cnt - 1u) * IMG_STRIDE;
     pl_clear_and_cfg(g_cfg_f23, g_cfg_tf);
-    pl_wr(SPK_REG_V8_IMAGE_STRIDE, IMG_STRIDE);
-    pl_wr(SPK_REG_V8_LAST_IMAGE_BASE, last);
-    pl_wr(SPK_REG_V8_CAMPAIGN_CONFIG, SPK_CAMPAIGN_ENABLE | SPK_CAMPAIGN_COUNT(g_cfg_cnt));
+    if (use_ring) {
+        pl_wr(SPK_REG_STREAM_CONFIG, SPK_STREAM_CFG(g_cfg_cnt, 1u));
+        pl_wr(SPK_REG_STREAM_WRITE_SEQ, g_cfg_cnt);
+        pl_wr(SPK_REG_V8_IMAGE_STRIDE, IMG_STRIDE);
+        pl_wr(SPK_REG_V8_LAST_IMAGE_BASE, last);
+        pl_wr(SPK_REG_V8_CAMPAIGN_CONFIG, SPK_CAMPAIGN_ENABLE | SPK_CAMPAIGN_COUNT(16u));
+    } else {
+        pl_wr(SPK_REG_STREAM_CONFIG, 0u);
+        pl_wr(SPK_REG_STREAM_WRITE_SEQ, 0u);
+        pl_wr(SPK_REG_V8_IMAGE_STRIDE, IMG_STRIDE);
+        pl_wr(SPK_REG_V8_LAST_IMAGE_BASE, last);
+        pl_wr(SPK_REG_V8_CAMPAIGN_CONFIG, SPK_CAMPAIGN_ENABLE | SPK_CAMPAIGN_COUNT(g_cfg_cnt));
+    }
     pl_wr(SPK_REG_IMAGE_BASE, g_sample_base);
     pl_wr(SPK_REG_RUN_NONCE, ++g_nonce);
     uint32_t g = 0;
@@ -606,7 +617,7 @@ static void pl_service_and_rearm(int allow_rearm)
         uint32_t img = (head >> 16) & 0xFFu;
         uint32_t gen = (head >> 8) & 0xFFu;
         if (img == 1u) { g_cur_r1 = pl_rd64(SPK_REG_V8_RESULT_CYCLES_LO); g_cur_r1_host = rd_cntpct_ordered(); }
-        else if (img == 13u) { g_cur_r13 = pl_rd64(SPK_REG_V8_RESULT_CYCLES_LO); g_cur_r13_host = rd_cntpct_ordered(); }
+        else if (img == (g_cfg_cnt - 3u)) { g_cur_r13 = pl_rd64(SPK_REG_V8_RESULT_CYCLES_LO); g_cur_r13_host = rd_cntpct_ordered(); }
         uint32_t got_idx=pl_rd(SPK_REG_TOP1_INDEX)&0xffffu;
         int32_t got_log=(int32_t)pl_rd(SPK_REG_TOP1_LOGIT);
         if(g_check_sample){
@@ -954,13 +965,15 @@ static int measure_steady(uint32_t round, uint32_t campaigns, uint32_t cntfrq)
     static struct window_record {uint64_t cycles,h0,r13;uint32_t h1,a,b,h13,valid,fault,bp;} records[192];
     if(campaigns>192)return 1;
     memset(records,0,sizeof(records));
-    g_cfg_f23=31u; g_cfg_tf=1u; g_cfg_cnt=16u;
+    g_cfg_f23=31u; g_cfg_tf=1u; g_cfg_cnt=(pl_rd(SPK_REG_STREAM_MAGIC)==SPK_STREAM_MAGIC_VALUE)?32u:16u;
+    uint32_t intervals_per_camp = g_cfg_cnt - 4u;
+    uint32_t max_off = (g_cfg_cnt <= 16u) ? 64u : (80u - g_cfg_cnt);
     g_total_imgs=0; g_total_camps=0; g_total_cycs=0;
     g_int12_cycs=0; g_int12_cnt=0; g_fault_seen=0;
     // Warm up with the same continuously rearmed resident workload. No UART
     // printing during warm-up or measured campaigns: logging must not change duty.
     for(uint32_t warm=0;warm<SCREEN_WARMUP_CAMPAIGNS;++warm){
-        g_sample_offset=warm%64u;g_sample_base=0x11000000u+g_sample_offset*IMG_STRIDE;
+        g_sample_offset=warm%max_off;g_sample_base=0x11000000u+g_sample_offset*IMG_STRIDE;
         pl_start_continuous();uint64_t wt=rd_cntpct();
         while(g_camp_running && rd_cntpct()-wt<cntfrq)pl_service_and_rearm(0);
         if(g_camp_running || g_fault_seen)return 1;
@@ -969,7 +982,7 @@ static int measure_steady(uint32_t round, uint32_t campaigns, uint32_t cntfrq)
         rail_stat_t local[NUM_RAILS];
         memset(local,0,sizeof(local));
         g_cur_r1_host=0; g_cur_r13_host=0;
-        g_sample_offset=c%64u;g_sample_base=0x11000000u+g_sample_offset*IMG_STRIDE;
+        g_sample_offset=c%max_off;g_sample_base=0x11000000u+g_sample_offset*IMG_STRIDE;
         pl_start_continuous();
         uint64_t timeout=rd_cntpct();
         while (g_camp_running && g_camp_got<7u && rd_cntpct()-timeout<cntfrq) pl_service_and_rearm(0);
@@ -1020,10 +1033,10 @@ static int measure_steady(uint32_t round, uint32_t campaigns, uint32_t cntfrq)
         round,c,records[c].valid,records[c].cycles,records[c].h1,records[c].a,records[c].b,records[c].h13,records[c].fault,records[c].bp,records[c].h0,records[c].r13);
     char tag[32];snprintf(tag,sizeof(tag),"STEADY_R%u",round);
     power_summary_t power=summarize_ina(tag,stats);
-    double fps=accepted?300000000.0*12.0*(double)accepted/(double)valid_cycles:0;
+    double fps=accepted?300000000.0*(double)intervals_per_camp*(double)accepted/(double)valid_cycles:0;
     double gops=fps*3.823092736;
     rep_printf("STEADY_SUMMARY r=%u accepted=%u rejected=%u errors=%u cycles=%llu intervals=%u sample_ticks=%llu cntfrq=%u fps_u=%llu gops_u=%llu pspl_uw=%llu eff_u=%llu\n",
-        round,accepted,rejected,errors,valid_cycles,accepted*12u,sample_ticks,cntfrq,
+        round,accepted,rejected,errors,valid_cycles,accepted*intervals_per_camp,sample_ticks,cntfrq,
         (unsigned long long)(fps*1000000+0.5),(unsigned long long)(gops*1000000+0.5),
         (unsigned long long)(power.pspl_w*1000000+0.5),
         (unsigned long long)(power.pspl_w>0?gops/power.pspl_w*1000000+0.5:0));

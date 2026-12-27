@@ -4,7 +4,7 @@
 `timescale 1ns/1ps
 // 2026-09-23 E1: compute the odd spatial position with the SAME resident
 // signed10 weights as the native P24 even position. No next-tile wait/cache.
-// Hybrid packed DSPs per position. Each stage also consumes two
+// 192 packed DSPs per position. Each stage also consumes two
 // exact spike products via C. Adjacent stages communicate via PCIN.
 module v8_tf_dual_position_compute #(parameter integer SHARE_ENABLE=0,
  parameter integer POS_W=12,ACC_W=48,DEPTH=16,POSITION_OFFSET=1,BYPASS_WEIGHT_INPUT_REGISTER=0,POSITION_ALIGNMENT=2,USE_FABRIC_REDUCTION=0,
@@ -53,7 +53,7 @@ module v8_tf_dual_position_compute #(parameter integer SHARE_ENABLE=0,
  assign out_valid=nonempty_q&&!fault;
 `ifdef V5_SIM_ASSERTS
  always_ff @(posedge clk) if (rst_n && !clear)
-   assert(nonempty_q==(count!=0)) else $fatal(1,"TF_RESULT_VALID");
+   assert(nonempty_q==(count!=0)) else $fatal(1,"TF_DUAL_RESULT_VALID");
 `endif
  assign out_position=head_meta[POS_W-1:0];assign out_mask=head_meta[POS_W+:24];
  for(genvar p=0;p<12;p++)begin:pack
@@ -253,7 +253,7 @@ module v8_tf_offset_dual_bank #(parameter integer SHARE_ENABLE=0, parameter inte
      assign side_term[l]={{3{delay_q[l][23]}},delay_q[l][23:12],3'b000,delay_q[l][11:0]};
 `ifdef V5_SIM_ASSERTS
      always @(posedge clk)if(rst_n&&!clear&&in_valid&&selected_spike>4)
-       $fatal(1,"TF_SIDE_SPIKE_RANGE");
+       $fatal(1,"TF_DUAL_SIDE_SPIKE_RANGE");
 `endif
     end else begin:hard
     wire signed [17:0] spike_b=$signed({15'd0,selected_spike});

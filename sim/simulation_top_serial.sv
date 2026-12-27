@@ -114,7 +114,7 @@ module simulation_top;
             single <= single + single_now;
         end
     end
-`ifdef TRAFFIC_MON
+`ifdef SPK_TRAFFIC_STATS
     // Count depthwise rows separately: 72 products per position use
     // independent B operands. Only six DSPs in group zero carry taps.
     wire dw0 = `TF.spatial_lane[0].arithmetic.dw_issue;

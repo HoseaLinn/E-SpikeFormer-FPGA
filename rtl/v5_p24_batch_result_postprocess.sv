@@ -158,31 +158,38 @@ module v5_p24_batch_result_postprocess #(
 
     generate
         if (ENABLE_POST_BUFGCE) begin : g_post_bufgce
+            // Drives only the falling-edge BUFGCE enable register, so placement can move it freely.
             (* DONT_TOUCH = "TRUE" *) logic post_clk_en_q = 1'b1;
+            // Same value on every clock, for the local logic.
+            (* DONT_TOUCH = "TRUE" *) logic post_local_en_q = 1'b1;
             logic [3:0] post_awake_pipe_q = 4'hF;
             logic [3:0] post_drain_q = 4'hF;
             wire post_active_c = !rst_n || clear || post_pending_clear_q ||
                 wake_hint || in_valid || s0_valid || (outstanding_q != '0) ||
                 s1_valid || s2_valid || s3_valid || s4_valid || (fifo_count_q != '0);
-            assign post_awake = post_clk_en_q && post_awake_pipe_q[3];
+            assign post_awake = post_local_en_q && post_awake_pipe_q[3];
             assign post_clear_to_pipe = (clear || post_pending_clear_q) && post_awake;
             always_ff @(posedge clk) begin
                 if (!rst_n) begin
                     post_drain_q         <= 4'hF;
                     post_clk_en_q        <= 1'b1;
+                    post_local_en_q      <= 1'b1;
                     post_awake_pipe_q    <= 4'hF;
                     post_pending_clear_q <= 1'b0;
                 end else begin
                     if (post_active_c) begin
                         post_drain_q  <= 4'd14;
                         post_clk_en_q <= 1'b1;
+                        post_local_en_q <= 1'b1;
                     end else if (post_drain_q != 4'd0) begin
                         post_drain_q  <= post_drain_q - 4'd1;
                         post_clk_en_q <= 1'b1;
+                        post_local_en_q <= 1'b1;
                     end else begin
                         post_clk_en_q <= 1'b0;
+                        post_local_en_q <= 1'b0;
                     end
-                    if (!post_clk_en_q || (!post_active_c && post_drain_q == 4'd0))
+                    if (!post_local_en_q || (!post_active_c && post_drain_q == 4'd0))
                         post_awake_pipe_q <= 4'b0000;
                     else
                         post_awake_pipe_q <= {post_awake_pipe_q[2:0], 1'b1};
