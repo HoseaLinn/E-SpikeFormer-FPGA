@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**A `300.000 MHz` E-SpikeFormer FPGA accelerator (`W10A3`, `5.106M` params) on Xilinx ZCU102 — `74.04%` ImageNet-1K Top-1 at `408.34 FPS` (`1,561.12 GOPS`), `153.76 GOPS/W`, and `1.08 GOPS/DSP`.**
+**A `300.000 MHz` E-SpikeFormer FPGA accelerator (`W10A3`, `5.08M (5.078M)` params) on Xilinx ZCU102 — `74.04%` ImageNet-1K Top-1 at `408.34 FPS` (`1,561.12 GOPS`), `153.76 GOPS/W`, and `1.08 GOPS/DSP`.**
 
 English · [中文](README.zh.md)
 

@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**面向 Xilinx ZCU102 的 `300.000 MHz` E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.106M` 参数）—— ImageNet-1K Top-1 `74.04%`，实测 `408.34 FPS`（`1,561.12 GOPS`），能效 `153.76 GOPS/W`，算效 `1.08 GOPS/DSP`。**
+**面向 Xilinx ZCU102 的 `300.000 MHz` E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.08M`（`5.078M`）参数）—— ImageNet-1K Top-1 `74.04%`，实测 `408.34 FPS`（`1,561.12 GOPS`），能效 `153.76 GOPS/W`，算效 `1.08 GOPS/DSP`。**
 
 [English](README.md) · 中文
 
