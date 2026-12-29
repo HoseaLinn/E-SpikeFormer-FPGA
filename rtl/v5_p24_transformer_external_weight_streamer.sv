@@ -59,9 +59,14 @@ module v5_p24_transformer_external_weight_streamer #(
     input  logic stage_bias_ready,
     output logic [127:0] stage_bias_data,
     output logic stage_bias_last,
+    input  logic lookahead_enable,
+    output logic [9:0] stage_begin_output_base,
+    output logic stage_begin_depthwise,
+    output logic stage_discard,
     input  logic stage_done,
-    input  logic stage_active,
-    input  logic staged_ready,
+    // Raw endpoint state. A tile that was loaded ahead stays invisible to the layer until it is claimed.
+    input  logic stage_active_raw,
+    input  logic staged_ready_raw,
     input  logic stage_protocol_fault,
 
     output logic activate_valid,
@@ -109,6 +114,9 @@ module v5_p24_transformer_external_weight_streamer #(
     output logic tf_stream_ready,
     input  logic [127:0] tf_stream_data
 );
+    logic refill_claimed;
+    wire stage_active = 1'b0;                      // a claimed tile is always complete
+    wire staged_ready = staged_ready_raw && refill_claimed;
     logic [1:0] descriptor_count_q;
     logic [63:0] weight_addr_q0, weight_addr_q1;
     logic [63:0] bias_addr_q0, bias_addr_q1;
@@ -350,6 +358,8 @@ module v5_p24_transformer_external_weight_streamer #(
         .begin_valid(frontend_begin_valid), .begin_ready(frontend_begin_ready),
         .begin_weight_addr(weight_addr_q0[31:0]),
         .begin_group_count(group_count_q0), .begin_output_count(output_count_q0), .begin_tile_tag(tile_tag_q0),
+        .lookahead_enable(lookahead_enable), .claimed(refill_claimed),
+        .stage_begin_output_base(stage_begin_output_base), .stage_begin_depthwise(stage_begin_depthwise), .stage_discard(stage_discard),
         .active(refill_active), .done(frontend_done), .fault(frontend_fault),
         .s_flush(tf_stream_flush), .s_valid(tf_stream_valid), .s_ready(tf_stream_ready), .s_data(tf_stream_data),
         .stage_begin_valid(stage_begin_valid), .stage_begin_ready(stage_begin_ready),
@@ -360,7 +370,7 @@ module v5_p24_transformer_external_weight_streamer #(
         .stage_weight_last(stage_weight_last),
         .stage_bias_valid(stage_bias_valid), .stage_bias_ready(stage_bias_ready),
         .stage_bias_last(stage_bias_last), .stage_data(refill_data),
-        .stage_done(stage_done), .staged_ready(staged_ready),
+        .stage_done(stage_done), .stage_active(stage_active_raw), .staged_ready(staged_ready_raw), .popped(activate_fire),
         .tiles_loaded(refills_completed), .words_loaded(reader_beats_forwarded)
     );
     assign stage_weight_data = refill_data;

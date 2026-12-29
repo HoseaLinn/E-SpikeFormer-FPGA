@@ -1025,7 +1025,7 @@ if {$ce_min_setup < 0.0 || $ce_min_hold < 0.0} {
 }
 
 set dsps [llength [get_cells -hierarchical -filter {REF_NAME == DSP48E2}]]
-# Expected total DSP48E2 count for this architecture: 744 Conv + 86 Stem + 12 Conv-aux + 504 TF-linear + 96 FOUR12 attention = 1,442.
+# Expected total DSP48E2 count for this architecture: 744 Conv + 86 Stem + 11 Conv-aux + 504 TF-linear + 96 FOUR12 attention = 1,441.
 set minimum_dsps 1430
 set maximum_dsps 1450
 if {$dsps > $maximum_dsps || $dsps < $minimum_dsps} {error "Unexpected DSP count: $dsps"}

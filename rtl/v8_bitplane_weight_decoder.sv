@@ -23,6 +23,7 @@ module v8_bitplane_weight_decoder #(
     output logic [319:0] m_record,
     output wire [((OUTPUT_COPIES>0)?OUTPUT_COPIES:1)*320-1:0] m_record_copies,
     output logic m_last,
+    output wire m_restore,
     output logic busy, done, fault,
     output logic [31:0] input_beats, output_records
 );
@@ -31,12 +32,13 @@ module v8_bitplane_weight_decoder #(
         v8_zcu102_bitplane_decoder #(.RECORD_COUNT_W(RECORD_COUNT_W),.OUTPUT_COPIES(OUTPUT_COPIES)) decoder(
             .clk(clk),.rst_n(rst_n),.clear(clear),.start(start),.record_count(record_count),
             .s_valid(s_valid),.s_ready(s_ready),.s_data(s_data),.s_last(s_last),
-            .m_valid(record_valid),.m_ready(m_ready),.m_record(m_record),.m_last(m_last),
+            .m_valid(record_valid),.m_ready(m_ready),.m_record(m_record),.m_last(m_last),.m_restore(m_restore),
             .m_record_copies(m_record_copies),
             .busy(busy),.done(done),.fault(fault),.input_beats(input_beats),.output_records(output_records));
         // Preserve the original public fail-closed interface on malformed data.
         assign m_valid=record_valid&&!fault;
     end else begin:g_legacy
+    assign m_restore=1'b0; // the legacy decoder accepts 12'hB2C only
     logic active_q, input_last_q, parsed_last_q, fault_q;
     logic [511:0] words_q, words_next;
     logic [4:0] word_count_q, word_count_next;

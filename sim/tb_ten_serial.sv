@@ -294,7 +294,8 @@ module tb_zcu102_fullchain #(
     logic tfp_arvalid, tfp_arready, tfp_rvalid = 0, tfp_rlast = 0, tfp_rready; logic [127:0] tfp_rdata = '0;
     integer tfp_lat = 65, tfp_rate = 16, tfp_gap = 0;
     initial begin void'($value$plusargs("TF_PORT_LAT=%d", tfp_lat)); void'($value$plusargs("TF_PORT_RATE=%d", tfp_rate)); void'($value$plusargs("TF_PORT_GAP=%d", tfp_gap)); end
-    logic [7:0] tf_stream_bytes [0:16*265383-1];
+    logic [7:0] tf_stream_bytes [0:16*600000-1];
+    logic wt_we = 1'b0; logic [9:0] wt_addr = '0; logic [127:0] wt_data = '0; logic [19:0] wt_tf_words = '0;
     logic [31:0] tfp_qa [0:7]; integer tfp_ql [0:7]; longint unsigned tfp_qt [0:7], tfp_now = 0, tfp_beats = 0, tfp_ars = 0;
     integer tfp_h = 0, tfp_t = 0, tfp_n = 0;
     assign tfp_rresp = 2'b00; assign tfp_arready = rst_n && (tfp_n < 8) && (tfp_now % 24 != 7);
@@ -314,7 +315,7 @@ module tb_zcu102_fullchain #(
             end
             if (take) begin
                 if (tfp_arsize != 4 || tfp_arburst != 1 || tfp_araddr[3:0] != 0 || int'(tfp_araddr[11:0]) + (int'(tfp_arlen)+1)*16 > 4096 ||
-                    tfp_araddr < 32'h25000000 || tfp_araddr + (32'(tfp_arlen)+1)*16 > 32'h25000000 + 16*265383) $fatal(1, "TF_PORT_ILLEGAL_BURST");
+                    tfp_araddr < 32'h25000000 || tfp_araddr + (32'(tfp_arlen)+1)*16 > 32'h25000000 + 16*32'(wt_tf_words)) $fatal(1, "TF_PORT_ILLEGAL_BURST");
                 tfp_qa[tfp_t] = tfp_araddr; tfp_ql[tfp_t] = int'(tfp_arlen) + 1; tfp_qt[tfp_t] = tfp_now + 64'(tfp_lat);
                 tfp_t = (tfp_t + 1) % 8; tfp_n = tfp_n + 1; tfp_ars = tfp_ars + 1;
             end
@@ -383,6 +384,7 @@ module tb_zcu102_fullchain #(
         .STEM_BIAS_RECORDS(2),
         .MAX_CAMPAIGN_IMAGES(PROFILE_MAX_CAMPAIGN_IMAGES)
     ) dut (
+        .weight_table_we(wt_we),.weight_table_addr(wt_addr),.weight_table_data(wt_data),.tf_stream_words(wt_tf_words),
         .winograd_layer_enable(tb_wino_mask),.wino_abl_ctrl(tb_wino_abl_ctrl),.tf_support_full_positions(1'b1),
         .clk(clk), .rst_n(rst_n), .clear(clear), .clear_ready(clear_ready),
         .start_valid(start_valid), .start_ready(start_ready),
@@ -1862,7 +1864,7 @@ module tb_zcu102_fullchain #(
             integer fd, count;
             fd = $fopen({asset_root,"/tf_stream.bin"}, "rb"); if (fd == 0) $fatal(1, "tf_stream.bin missing");
             count = $fread(tf_stream_bytes, fd); $fclose(fd);
-            if (count != 16*265383) $fatal(1, "tf_stream.bin size %0d", count);
+            if (count % 16 != 0) $fatal(1, "tf_stream.bin size %0d", count); wt_tf_words = 20'(count/16);
         end
 
         repeat (10) @(posedge clk);
@@ -1872,6 +1874,18 @@ module tb_zcu102_fullchain #(
         // The host normally loads its model after reset; this memory-preloaded
         // fixture must likewise wait for initialization before a soft clear.
         // Do not disable the frontend's clear-while-active assertion.
+        repeat (4200) @(posedge clk);
+        begin : load_conv_table
+            integer fd; logic [159:0] rec; integer nrec; nrec = 0;
+            fd = $fopen({asset_root,"/conv_table.bin"}, "rb"); if (fd == 0) $fatal(1, "conv_table.bin missing");
+            while ($fread(rec, fd) == 20) begin
+                @(negedge clk); wt_we = 1'b1; nrec++;
+                wt_addr = {rec[145:144], rec[159:152]};
+                for (integer b = 0; b < 16; b++) wt_data[b*8+:8] = rec[127-b*8-:8];
+                @(negedge clk); wt_we = 1'b0;
+            end
+            $fclose(fd); $display("WEIGHT_TABLE_LOADED records=%0d tf_words=%0d", nrec, wt_tf_words);
+        end
         repeat (4200) @(posedge clk);
         while (!clear_ready) @(posedge clk);
         @(negedge clk);

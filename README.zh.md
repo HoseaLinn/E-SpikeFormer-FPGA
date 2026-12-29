@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**面向 Xilinx ZCU102 的 `300.000 MHz` E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.08M`（`5.078M`）参数）—— ImageNet-1K Top-1 `74.04%`，实测 `408.34 FPS`（`1,561.12 GOPS`），能效 `153.76 GOPS/W`，算效 `1.08 GOPS/DSP`。**
+**面向 Xilinx ZCU102 的 `300.000 MHz` E-SpikeFormer FPGA 硬件加速器（`W10A3`，`5.08M`（`5.078M`）参数）—— ImageNet-1K Top-1 `74.04%`，实测 `450.66 FPS`（`1,722.93 GOPS`），能效 `151.94 GOPS/W`，算效 `1.20 GOPS/DSP`。**
 
 [English](README.md) · 中文
 
@@ -16,12 +16,12 @@
 
 | 指标 | 数值 |
 |---|---|
-| **目标板卡与主频** | Xilinx ZCU102（`xczu9eg-ffvb1156-2-e`），**`300.000 MHz`**（`WNS = +0.004 ns`，`WHS = +0.010 ns`，`WPWS = +0.167 ns`，`severe_drc = 0`） |
-| **布线后资源** | **`1,442` DSP** · **`168,790` LUT** · **`232,251` FF** · **`660.5` BRAM**（`519 RAMB36 + 283 RAMB18`） · **`33,409` CLB** |
+| **目标板卡与主频** | Xilinx ZCU102（`xczu9eg-ffvb1156-2-e`），**`300.000 MHz`**（`WNS = +0.010 ns`，`WHS = +0.010 ns`，`WPWS = +0.167 ns`，`severe_drc = 0`） |
+| **布线后资源** | **`1,441` DSP** · **`172,924` LUT** · **`237,062` FF** · **`709` BRAM**（`543 RAMB36 + 332 RAMB18`） · **`33,568` CLB** |
 | **ImageNet-1K (50k)** | **`74.04%` Top-1**（`37,020 / 50,000`，12 轮全集 Golden SHA-256 全部 PASS） |
-| **吞吐与算效** | **`408.34 FPS`** · **`1,561.12 GOPS`** · **`1.08 GOPS/DSP`** |
-| **热平衡实测功耗** | **PL `10.15 W`**（PL 结温 `62.0 °C`） · **PS `2.15 W`** |
-| **能效与能耗** | **`153.76 GOPS/W`** · **`24.86 mJ/img`** |
+| **吞吐与延迟** | **`450.66 FPS`** · **`1,722.93 GOPS`** · **`1.20 GOPS/DSP`** · 首图延迟 **`4.89 ms`** |
+| **热平衡实测功耗** | **PL `11.34 W`**（PL 结温 `64.3 °C`） · **PS `2.18 W`** |
+| **能效与能耗** | **`151.94 GOPS/W`** · **`25.16 mJ/img`** |
 
 ---
 
@@ -37,18 +37,18 @@
 
 ## 数据集准备
 
-模型权重（`weights/`，含 `weights/tf_stream.bin`）、50,000 条标签与预编译硬件交付物（`bitstream/spikformer_zcu102_300mhz.bit`、`.xsa`、`.hwh`、`BOOT.BIN` 及 Git LFS 托管的 `_post_route.dcp`）均已内置仓库。
+运行时可加载权重（`weights/`，含 `bpc.bin`、`tf_stream.bin`、`conv_table.bin`）、50,000 条标签与预编译硬件交付物（`bitstream/spikformer_zcu102_300mhz.bit`、`.xsa`、`.hwh`、`BOOT.BIN` 及 Git LFS 托管的 `_post_route.dcp`）均已内置仓库。
 
 ```bash
 git clone https://github.com/HoseaLinn/E-SpikeFormer-FPGA.git
 cd E-SpikeFormer-FPGA
-# 可选：拉取 177 MiB 的 Vivado 布线后签核检查点 (.dcp)
+# 可选：拉取 181 MiB 的 Vivado 布线后签核检查点 (.dcp)
 git lfs pull
 ```
 
 ### 1. 免数据集快速冒烟测试（10 张内置图）
 
-无需下载 ImageNet，直接验证 JTAG、DDR4、千兆网口与硬件精度：
+无需下载 ImageNet，直接验证 JTAG、DDR4、运行时权重表加载、千兆网口与硬件精度：
 
 ```bash
 python run_eth.py --images 10 --skip-power
@@ -96,6 +96,7 @@ python run_eth.py --images 5000 --skip-power   # 前 5,000 张快速子集验证
   sudo ip addr add 192.168.102.1/24 dev <网卡名> && sudo ip link set <网卡名> up
   python3 run_eth.py --pc-ip 192.168.102.1 --board-ip 192.168.102.10
   ```
+* **运行时热替换权重（免重综合）**：执行 `python scripts/dataset/pack_weights.py <原始W10目录> <输出目录>` 打包任意 W10A3 权重，空闲时执行 `xsct scripts/zcu102/round_flow/board/load_weights.tcl <输出目录> --clear-completed` 即可热加载。
 * **单比特流 8 模式消融实测**：在同一签核比特流上连续测完 8 组调度 × 卷积模式（`P_WD`、`P_WS`、`P_DD`、`P_DS`、`S_WD`、`S_WS`、`S_DD`、`S_DS`），执行 `python scripts/zcu102/round_flow/board/run_8mode_ablation_board.py --exp full8 --program`（快速冒烟可换 `--exp smoke8 --program`）。
 
 ### 方式二：SD 卡运行（`run_sd.py`）
@@ -119,7 +120,7 @@ python sim/run_verilator.py --mode P_WD --images 5 --asserts --jobs 8
 python -B scripts/zcu102/round_flow/run_vivado_fullchain_xsim.py --images 10 --asserts
 
 # 从源码完整重跑 Vivado 2025.1 300 MHz 综合、布局布线与签核生成比特流
-python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag zcu102_300mhz --build-id 0x26122721 --build-only
+python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag zcu102_300mhz --build-id 0x26122811 --build-only
 ```
 
 ---

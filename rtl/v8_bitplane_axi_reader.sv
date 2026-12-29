@@ -33,6 +33,9 @@ module v8_bitplane_axi_reader #(
     output logic [63:0] commands_accepted,
     output logic [63:0] bursts_issued,
     output logic [63:0] beats_forwarded,
+    input  tri0 table_we,               // run-time weight table, written only while idle
+    input  tri0 [9:0] table_addr,
+    input  tri0 [127:0] table_data,
     output logic [63:0] output_backpressure_cycles,
     output logic [63:0] descriptor_plan_cycles,
 
@@ -92,7 +95,8 @@ module v8_bitplane_axi_reader #(
             v8_zcu102_certified_weight_lookup #(.DOMAIN(DOMAIN)) map(
                 .clk(clk),.key(key_q),.data(hash_data_raw),.cache_data(hash_cache_data),
                 .logical_row(hash_row_raw),.valid(hash_valid_raw),
-                .fetch_en(state_q == FETCH),.pipe_en(rom_pipe_en_q));
+                .fetch_en(state_q == FETCH),.pipe_en(rom_pipe_en_q),
+                .table_we(table_we),.table_addr(table_addr),.table_data(table_data));
             assign cache_map_data=CACHE_ENABLED?hash_cache_data:19'd0;
         end else begin:g_binary_metadata
             assign hash_cache_data='0;assign hash_row_raw='0;
@@ -272,6 +276,7 @@ module v8_bitplane_axi_reader #(
             ) u_reader (
                 .cache_eligible(u_cache_eligible),.cache_row(cache_row_q[CACHE_ROW_W-1:0]),.cache_word_base(cache_base_q),
                 .cache_hits(),.cache_misses(),.cache_bytes(),
+                .invalidate(table_we),      // cached tiles belong to the previous weights
                 .clk(clk),
                 .rst_n(rst_n),
                 .clear(clear),

@@ -146,6 +146,7 @@ module v5_p24_activation_replay_shell #(
     input  logic [POS_W-1:0] external_activation_rsp_position,
     input  logic [GROUP_ADDR_W-1:0] external_activation_rsp_group,
     input  logic [LANES*3-1:0] external_activation_rsp_spike,
+    input  logic [LANES*3-1:0] external_activation_rsp_spike_odd,
     input  logic [LANES-1:0] external_activation_rsp_lane_valid,
     input  logic [PE_COUNT*2*3-1:0] external_activation_rsp_dw_spike,
     input  logic [PE_COUNT*LANES-1:0]
@@ -541,6 +542,12 @@ module v5_p24_activation_replay_shell #(
         (weight_replay_rsp_valid && weight_replay_rsp_ready &&
          (weight_replay_rsp_pe_mask != pe_mask_q));
 
+`ifdef V5_SIM_ASSERTS
+    always_ff @(posedge clk) if (rst_n && !clear && !shell_fault_q && fault)
+        $display("SHELL_FAULT provider=%b operator=%b metadata=%b ext=%b got=%0d/%0d want=%0d/%0d dw=%b", provider_fault_event_q, operator_fault_event_q,
+                 response_metadata_fault_event_q, external_rsp_check_fault_live, external_rsp_check_position_q, external_rsp_check_group_q,
+                 external_rsp_expected_position_q, external_rsp_expected_group_q, external_rsp_check_depthwise_q);
+`endif
     assign fault = shell_fault_q || provider_fault_event_q ||
                    operator_fault_event_q ||
                    response_metadata_fault_event_q ||
@@ -1097,112 +1104,19 @@ module v5_p24_activation_replay_shell #(
         assign quad_rsp_position='0;assign quad_rsp_group='0;assign quad_spikes_w='0;assign quad_lane_valid='0;
         assign quad_accepted='0;assign quad_retired='0;assign quad_reads='0;
     end endgenerate
-    // Strict position-major single-port 96b -> dual-position 192b pair-packing adapter
-    // for external sources (P0 stage3_provider, P4/5/6 p3_context_store) under STATIC_SHARED_ARRAY=1.
-    // Preserves 100% strict (pos=0,g=0..G-1),(pos=1,g=0..G-1),... order at exact single-port II=2.
+    // Both external sources (frame of the repacker, Ping-Pong Buffer) deliver a position pair per response
+    // and hold their own FIFO, so the former single-port pairing buffer is gone.
     generate if (STATIC_SHARED_ARRAY != 0) begin : g_ext_pair_adapter
-        logic ep_active_q, up_req_done_q;
-        logic [POS_W-1:0] up_pos_q;
-        logic [GROUP_ADDR_W-1:0] up_grp_q, ep_groups_q;
-        logic [POS_W-1:0] ep_pos_count_q;
-        logic [4:0] ep_req_credits_q;
-        logic [1:0] even_bank_reserved_q;
-        // A single asynchronous read / synchronous write port suffices.
-        // The odd response reads the word written by the matching even one.
-        (* ram_style="distributed" *) logic [95:0] even_buf [0:127];
-        wire [6:0] even_addr = {external_activation_rsp_position[1],
-                                6'(external_activation_rsp_group)};
-        logic [POS_W-1:0] pf_pos [0:7];
-        logic [GROUP_ADDR_W-1:0] pf_grp [0:7];
-        logic [191:0] pf_spike [0:7];
-        logic [31:0] pf_mask [0:7];
-        logic [2:0] pf_wr_q, pf_rd_q;
-        logic [3:0] pf_cnt_q;
-        wire ep_rsp_ready_w = (ENABLE_PRIVATE_READY_CERTIFICATE!=0 ? private_parallel_rsp_ready : operator_activation_rsp_ready) && ext_pair_mode;
-        wire ep_req_fire_w = ext_pair_mode && operator_activation_req_valid && ext_pair_ep_req_ready;
-        wire ep_rsp_fire_w = ext_pair_ep_rsp_valid && ep_rsp_ready_w;
-        wire up_bank_sel = up_pos_q[1];
-        wire up_req_can_issue = ep_active_q && !up_req_done_q &&
-            ((up_pos_q[0] == 1'b0) ? !even_bank_reserved_q[up_bank_sel] : 1'b1);
-        assign ext_pair_up_req_valid = ext_pair_mode && up_req_can_issue;
-        assign ext_pair_up_req_pos = up_pos_q;
-        assign ext_pair_up_req_grp = up_grp_q;
-        wire up_req_fire_w = ext_pair_up_req_valid && external_activation_req_ready;
-        wire up_rsp_is_odd = external_activation_rsp_position[0];
-        assign ext_pair_up_rsp_ready = ext_pair_mode && ep_active_q && (!up_rsp_is_odd || (pf_cnt_q < 4'd8));
-        wire up_rsp_fire_w = ext_pair_mode && external_activation_rsp_valid && ext_pair_up_rsp_ready;
-        wire pf_push_w = up_rsp_fire_w && up_rsp_is_odd;
-        // Payload is invalid until its even beat is accepted. The token
-        // state below owns clear/start, avoiding a broadcast write reset.
-        always_ff @(posedge clk)
-            if (up_rsp_fire_w && !up_rsp_is_odd)
-                even_buf[even_addr] <= external_activation_rsp_spike;
-`ifdef V5_SIM_ASSERTS
-        always_ff @(posedge clk) if (rst_n && !provider_clear_q && up_rsp_fire_w) begin
-            if (external_activation_rsp_group >= 36 ||
-                (operator_start_valid && operator_start_ready))
-                $fatal(1,"PAIR_BANK_RESPONSE_OUT_OF_SEQUENCE");
-        end
-`endif
-        assign ext_pair_ep_req_ready = ext_pair_mode && ep_active_q && (ep_req_credits_q < 5'd16);
-        assign ext_pair_ep_rsp_valid = ext_pair_mode && ep_active_q && (pf_cnt_q != 4'd0) && (ep_req_credits_q != 5'd0);
-        assign ext_pair_ep_rsp_pos = pf_pos[pf_rd_q];
-        assign ext_pair_ep_rsp_grp = pf_grp[pf_rd_q];
-        assign ext_pair_ep_spikes = {192'd0, pf_spike[pf_rd_q]};
-        assign ext_pair_ep_lane_valid = pf_mask[pf_rd_q];
-        always_ff @(posedge clk) begin
-            if (!rst_n || provider_clear_q) begin
-                ep_active_q <= 1'b0; up_req_done_q <= 1'b0;
-                up_pos_q <= '0; up_grp_q <= '0; ep_groups_q <= '0; ep_pos_count_q <= '0;
-                ep_req_credits_q <= '0; even_bank_reserved_q <= 2'b00;
-                pf_wr_q <= '0; pf_rd_q <= '0; pf_cnt_q <= '0;
-            end else if (operator_start_valid && operator_start_ready && ext_pair_mode) begin
-                ep_active_q <= 1'b1; up_req_done_q <= 1'b0;
-                up_pos_q <= '0; up_grp_q <= '0;
-                ep_groups_q <= GROUP_ADDR_W'(group_count_q);
-                ep_pos_count_q <= POS_W'(position_count_q);
-                ep_req_credits_q <= '0; even_bank_reserved_q <= 2'b00;
-                pf_wr_q <= '0; pf_rd_q <= '0; pf_cnt_q <= '0;
-            end else if (ep_active_q) begin
-                if (up_req_fire_w) begin
-                    if (up_grp_q == ep_groups_q - 1'b1) begin
-                        up_grp_q <= '0;
-                        if (up_pos_q[0] == 1'b0) even_bank_reserved_q[up_bank_sel] <= 1'b1;
-                        if (up_pos_q == ep_pos_count_q - 1'b1) up_req_done_q <= 1'b1;
-                        else up_pos_q <= up_pos_q + 1'b1;
-                    end else begin
-                        up_grp_q <= up_grp_q + 1'b1;
-                    end
-                end
-                if (up_rsp_fire_w) begin
-                    if (up_rsp_is_odd) begin
-                        pf_pos[pf_wr_q] <= {external_activation_rsp_position[POS_W-1:1], 1'b0};
-                        pf_grp[pf_wr_q] <= external_activation_rsp_group;
-                        pf_spike[pf_wr_q] <= {external_activation_rsp_spike, even_buf[even_addr]};
-                        pf_mask[pf_wr_q] <= external_activation_rsp_lane_valid;
-                        pf_wr_q <= pf_wr_q + 3'd1;
-                        if (external_activation_rsp_group == ep_groups_q - 1'b1)
-                            even_bank_reserved_q[external_activation_rsp_position[1]] <= 1'b0;
-                    end
-                end
-                if (ep_rsp_fire_w) begin
-                    pf_rd_q <= pf_rd_q + 3'd1;
-                    if ((ext_pair_ep_rsp_pos == (ep_pos_count_q - POS_W'(2))) &&
-                        (ext_pair_ep_rsp_grp == ep_groups_q - 1'b1))
-                        ep_active_q <= 1'b0;
-                end
-                case ({pf_push_w, ep_rsp_fire_w})
-                    2'b10: pf_cnt_q <= pf_cnt_q + 4'd1;
-                    2'b01: pf_cnt_q <= pf_cnt_q - 4'd1;
-                    default: ;
-                endcase
-                case ({ep_req_fire_w, ep_rsp_fire_w})
-                    2'b10: ep_req_credits_q <= ep_req_credits_q + 5'd1;
-                    2'b01: ep_req_credits_q <= ep_req_credits_q - 5'd1;
-                    default: ;
-                endcase
-            end
-        end
+        assign ext_pair_up_req_valid = ext_pair_mode && operator_activation_req_valid;
+        assign ext_pair_up_req_pos = operator_activation_req_position;
+        assign ext_pair_up_req_grp = GROUP_ADDR_W'(operator_activation_req_group);
+        assign ext_pair_ep_req_ready = ext_pair_mode && external_activation_req_ready;
+        assign ext_pair_up_rsp_ready = (ENABLE_PRIVATE_READY_CERTIFICATE!=0 ? private_parallel_rsp_ready : operator_activation_rsp_ready) && ext_pair_mode;
+        assign ext_pair_ep_rsp_valid = ext_pair_mode && external_activation_rsp_valid;
+        assign ext_pair_ep_rsp_pos = external_activation_rsp_position;
+        assign ext_pair_ep_rsp_grp = external_activation_rsp_group;
+        assign ext_pair_ep_spikes = {192'd0, external_activation_rsp_spike_odd, external_activation_rsp_spike};
+        assign ext_pair_ep_lane_valid = external_activation_rsp_lane_valid;
     end else begin : g_no_ext_pair_adapter
         assign ext_pair_up_req_valid = 1'b0;
         assign ext_pair_up_req_pos = '0;
@@ -1575,7 +1489,7 @@ module v5_p24_activation_replay_shell #(
                         if (external_rsp_expected_position_q !=
                             POS_W'(position_count_q - 1'b1))
                             external_rsp_expected_position_q <=
-                                external_rsp_expected_position_q + 1'b1;
+                                external_rsp_expected_position_q + (ext_pair_mode ? POS_W'(2) : POS_W'(1));   // One response per pair
                     end else begin
                         external_rsp_expected_group_q <=
                             external_rsp_expected_group_q + 1'b1;

@@ -1959,7 +1959,6 @@ module v5_p24_conv_banked_window_provider #(
     // write port.  The arbitration depends only on real pipeline occupancy,
     // never on a particular Stem implementation's output cadence.
     assign phase_raw_wr_ready = rst_n && !clear && phase_raw_active &&
-        !phase_raw_wr_cmd_valid_q &&
         write_pipeline_empty && !cfg_valid &&
         ((ENABLE_EXACT_EVENT_SUPPORT != 0) ||
          (!group_mask_start && !mask_service_busy)) &&
@@ -1970,7 +1969,7 @@ module v5_p24_conv_banked_window_provider #(
     // reset/clear terms is safe because phase_raw_wr_cmd_valid_q remains the
     // publication token and bank_wr_en remains explicitly reset/clear gated.
     assign phase_raw_wr_payload_capture = phase_raw_wr_valid &&
-        phase_raw_active && !phase_raw_wr_cmd_valid_q &&
+        phase_raw_active &&
         write_pipeline_empty && !cfg_valid &&
         ((ENABLE_EXACT_EVENT_SUPPORT != 0) ||
          (!group_mask_start && !mask_service_busy)) &&

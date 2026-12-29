@@ -12,6 +12,7 @@ module v8_zcu102_encoded_tile_cache #(
     parameter logic [31:0] DISTRIBUTED_REGION_MASK=32'h00000555
 )(
     input logic clk,rst_n,clear,
+    input tri0 invalidate,
     input logic cmd_valid,output wire cmd_ready,
     input logic [63:0] cmd_addr,input logic [COUNT_W-1:0] cmd_beats,
     input logic cache_eligible,input logic [ROW_W-1:0] cache_row,
@@ -215,7 +216,7 @@ module v8_zcu102_encoded_tile_cache #(
         if(fifo_push)begin fifo_data[fifo_wp]<=final_data;fifo_index[fifo_wp]<=index_pipe[5];end
     end
     always_ff @(posedge clk)begin
-        if(!rst_n)invalidate_cursor<=0;
+        if(!rst_n || invalidate)invalidate_cursor<=0;
         else if(!initialized)invalidate_cursor<=invalidate_cursor+1'b1;
         if(rst_n&&!initialized)valid_entries[invalidate_cursor[ROW_W-1:0]]<=0;
         else if(rst_n&&!clear&&fill_publish_pipe[2]&&!miss_error)valid_entries[row_q]<=1;
@@ -223,7 +224,7 @@ module v8_zcu102_encoded_tile_cache #(
     always_ff @(posedge clk)begin
         hit_done<=0;
         pf_done_q<=0;
-        if(!rst_n||clear)begin
+        if(!rst_n||clear)begin // 'invalidate' arrives only while idle
             state_q<=IDLE;address_q<=0;eligible_q<=0;valid_probe<=0;
             hit_active<=0;miss_fill<=0;miss_error<=0;local_fault<=0;
             follow_valid_q<=0;follow_used_q<=0;hit_bias_pf_active_q<=0;pf_done_q<=0;pf_reader_done_q<=0;

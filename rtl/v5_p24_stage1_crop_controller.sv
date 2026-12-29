@@ -3,8 +3,8 @@
 // Reads the final C16 P24 Stage1_1 stripe frame, removes the halo rows, and
 // writes the unique rows into the 112x112 Stage1 assembly buffer.
 //
-// The P24 frame store may carry two ordered responses.  This controller keeps
-// a matching two-entry metadata FIFO, so request/response/assembly
+// Up to eight requests are in flight, which covers the frame-store latency. This controller keeps
+// a matching eight-entry metadata FIFO, so request/response/assembly
 // backpressure remain lossless at one record per cycle without division or
 // modulo arithmetic.
 module v5_p24_stage1_crop_controller #(
@@ -59,11 +59,11 @@ module v5_p24_stage1_crop_controller #(
     logic [COUNT_W-1:0] response_count_q;
     logic [COUNT_W-1:0] total_records_q;
 
-    logic [RECORD_ADDR_W-1:0] metadata_local_addr_q [0:1];
-    logic [GLOBAL_POS_W-1:0] metadata_global_pos_q [0:1];
-    logic metadata_rd_ptr_q;
-    logic metadata_wr_ptr_q;
-    logic [1:0] metadata_count_q;
+    logic [RECORD_ADDR_W-1:0] metadata_local_addr_q [0:7];
+    logic [GLOBAL_POS_W-1:0] metadata_global_pos_q [0:7];
+    logic [2:0] metadata_rd_ptr_q;
+    logic [2:0] metadata_wr_ptr_q;
+    logic [3:0] metadata_count_q;
     logic metadata_valid;
 
     logic start_fire;
@@ -98,7 +98,7 @@ module v5_p24_stage1_crop_controller #(
 
     assign core_read_req_valid = active_q && !fault_q &&
                                  (issue_count_q < total_records_q) &&
-                                 (metadata_count_q < 2);
+                                 (metadata_count_q < 8);
     assign core_read_req_addr = issue_local_addr_q;
     assign req_fire = core_read_req_valid && core_read_req_ready;
 
@@ -129,8 +129,8 @@ module v5_p24_stage1_crop_controller #(
             issue_count_q <= '0;
             response_count_q <= '0;
             total_records_q <= '0;
-            metadata_rd_ptr_q <= 1'b0;
-            metadata_wr_ptr_q <= 1'b0;
+            metadata_rd_ptr_q <= '0;
+            metadata_wr_ptr_q <= '0;
             metadata_count_q <= '0;
             crop_cycles <= '0;
             accepted_requests <= '0;
@@ -155,8 +155,8 @@ module v5_p24_stage1_crop_controller #(
                     issue_count_q <= '0;
                     response_count_q <= '0;
                     total_records_q <= COUNT_W'(config_total_i);
-                    metadata_rd_ptr_q <= 1'b0;
-                    metadata_wr_ptr_q <= 1'b0;
+                    metadata_rd_ptr_q <= '0;
+                    metadata_wr_ptr_q <= '0;
                     metadata_count_q <= '0;
                     crop_cycles <= '0;
                     accepted_requests <= '0;
@@ -169,14 +169,14 @@ module v5_p24_stage1_crop_controller #(
                     issue_local_addr_q;
                 metadata_global_pos_q[metadata_wr_ptr_q] <=
                     issue_global_pos_q;
-                metadata_wr_ptr_q <= ~metadata_wr_ptr_q;
+                metadata_wr_ptr_q <= metadata_wr_ptr_q + 1'b1;
                 issue_count_q <= issue_count_q + 1'b1;
                 accepted_requests <= accepted_requests + 64'd1;
                 issue_local_addr_q <= issue_local_addr_inc_c;
                 issue_global_pos_q <= issue_global_pos_inc_c;
             end
             if (metadata_pop)
-                metadata_rd_ptr_q <= ~metadata_rd_ptr_q;
+                metadata_rd_ptr_q <= metadata_rd_ptr_q + 1'b1;
             unique case ({metadata_push, metadata_pop})
                 2'b10: metadata_count_q <= metadata_count_q + 1'b1;
                 2'b01: metadata_count_q <= metadata_count_q - 1'b1;
@@ -228,7 +228,7 @@ module v5_p24_stage1_crop_controller #(
     always_ff @(posedge clk) begin
         if (rst_n && !clear && core_read_rsp_valid && !metadata_valid)
             $fatal(1, "P24_STAGE1_CROP_RESPONSE_WITHOUT_METADATA");
-        if (rst_n && !clear && (metadata_count_q > 2))
+        if (rst_n && !clear && (metadata_count_q > 8))
             $fatal(1, "P24_STAGE1_CROP_METADATA_FIFO_OVERFLOW");
         if (rst_n && !clear && done &&
             ((accepted_requests != total_records_q) ||

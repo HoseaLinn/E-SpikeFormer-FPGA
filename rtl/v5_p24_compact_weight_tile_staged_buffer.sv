@@ -496,14 +496,32 @@ module v5_p24_compact_pingpong_row (
     input logic clk,rst_n,clear,stage_valid,stage_bank,active_bank,activate,
     input logic [6:0] stage_group,rd_group,
     input logic [319:0] stage_weight,
+    input logic stage_has_restore,
+    input logic [63:0] stage_restore,
     input logic signed [31:0] stage_bias,
     input logic rd_en,rd_mask,
     output logic [319:0] rd_weight_q,
+    output logic [63:0] rd_restore_q,
     output logic signed [31:0] rd_bias_q,
     output logic rd_mask_q,
     input tri1 ram_rd_en
 );
     wire [319:0] memory_data;
+    // Dynamic side RAM: per lane a signed 2-bit multiple of 1024, written with its 10-bit weight row. The flag keeps
+    // it off (no read, zero output) for every PE and tile whose transformed weights all fit 10 bits.
+    wire [63:0] restore_data;
+    logic [1:0] has_restore_q;
+    for(genvar n=0;n<2;n=n+1) begin : g_restore
+        v5_p24_compact_native36_bram #(.WIDTH(32),.DEPTH(256),.ADDR_W(8)) u_ram (
+            .clk(clk),.wr_en(stage_valid && rst_n && !clear),
+            .wr_addr({stage_bank,stage_group}),.rd_addr({active_bank,rd_group}),
+            .wr_data(stage_restore[n*32+:32]),.rd_data_q(restore_data[n*32+:32]),
+            .rd_en(ram_rd_en && has_restore_q[active_bank]));
+    end
+    always_ff @(posedge clk) begin
+        if(stage_valid) has_restore_q[stage_bank]<=stage_has_restore || (stage_group!=0 && has_restore_q[stage_bank]);
+        if(!has_restore_q[active_bank]) rd_restore_q<=64'd0; else rd_restore_q<=restore_data;
+    end
     logic signed [31:0] bias_q,bias_read_q;
     logic mask_read_q;
     for(genvar n=0;n<9;n=n+1) begin : g_slice
@@ -630,6 +648,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
     output logic replay_rsp_valid,
     input  logic replay_rsp_ready,
     output logic [PE_COUNT*LANES*BW_W-1:0] replay_rsp_weight,
+    output wire [PE_COUNT*LANES*2-1:0] replay_rsp_restore,
     output logic [PE_COUNT*BW_BIAS-1:0] replay_rsp_bias,
     output logic [PE_COUNT-1:0] replay_rsp_pe_mask,
     output logic [GROUP_ADDR_W-1:0] replay_rsp_group,
@@ -818,6 +837,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
     logic weight_store_fire, weight_store_last;
     logic bpc_input_ready, bpc_record_valid, bpc_record_ready, bpc_record_last;
     logic bpc_fault;
+    wire bpc_restore;                  // this record carries restore terms, not weights
     logic [319:0] bpc_record;
     wire [LOCAL_CLUSTER_COUNT*320-1:0] bpc_cluster_records;
     // Internal decode eligibility excludes reset/clear: the decoder's
@@ -827,7 +847,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
                                !weight_done_q && !weight_protocol_fault_q;
     assign bpc_record_ready = rst_n && !clear && bpc_record_eligible;
     assign weight_store_fire = (ENABLE_BPC_STAGE != 0) ?
-        bpc_record_valid && bpc_record_ready : stage_weight_fire;
+        bpc_record_valid && bpc_record_ready && !bpc_restore : stage_weight_fire;
     assign weight_store_last = (ENABLE_BPC_STAGE != 0) ? bpc_record_last : stage_weight_last;
     generate
         if (ENABLE_BPC_STAGE != 0) begin : g_bitplane_stage
@@ -844,6 +864,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
                 .s_ready(bpc_input_ready), .s_data(stage_weight_data), .s_last(stage_weight_last),
                 .m_valid(bpc_record_valid), .m_ready(bpc_record_eligible),
                 .m_record(bpc_record), .m_record_copies(bpc_cluster_records), .m_last(bpc_record_last),
+                .m_restore(bpc_restore),
                 .busy(), .done(), .fault(bpc_fault), .input_beats(), .output_records()
             );
         end else begin : g_raw_stage
@@ -853,6 +874,7 @@ module v5_p24_compact_weight_tile_staged_buffer #(
             assign bpc_record = '0;
             assign bpc_cluster_records = '0;
             assign bpc_fault = 1'b0;
+            assign bpc_restore = 1'b0;
         end
     endgenerate
 
@@ -1131,19 +1153,32 @@ module v5_p24_compact_weight_tile_staged_buffer #(
              active_cluster = active_cluster + 1) begin : g_active_cluster
             localparam integer PE_BASE = active_cluster * LOCAL_PE_COUNT;
             logic direct_bank_q,direct_stage_valid_q;
+            // Restore terms wait here for the weight record that follows them, at least two clocks later.
+            logic direct_restore_valid_q,restore_pending_q; logic [63:0] restore_pending_data_q;
             logic [OUTPUT_COUNT_W-1:0] direct_output_q;
             logic [6:0] direct_group_q;
             (* keep="true",shreg_extract="no" *) logic [319:0] direct_record_q;
             always_ff @(posedge clk) begin
-                if(!rst_n || clear) begin direct_bank_q<=0;direct_stage_valid_q<=0;end
+                if(!rst_n || clear) begin direct_bank_q<=0;direct_stage_valid_q<=0;direct_restore_valid_q<=0;end
                 else begin
                     direct_stage_valid_q<=weight_store_fire && (weight_output_q>=PE_BASE) &&
                         (weight_output_q<PE_BASE+LOCAL_PE_COUNT);
+                    direct_restore_valid_q<=(ENABLE_BPC_STAGE!=0) && bpc_record_valid && bpc_record_ready && bpc_restore &&
+                        (weight_output_q>=PE_BASE) && (weight_output_q<PE_BASE+LOCAL_PE_COUNT);
                     if(activate_fire) direct_bank_q<=~direct_bank_q;
                 end
                 direct_output_q<=weight_output_q;direct_group_q<=7'(weight_group_q);
                 direct_record_q<=bpc_cluster_records[active_cluster*320+:320];
+                if(!rst_n || clear || direct_stage_valid_q) begin restore_pending_q<=1'b0;restore_pending_data_q<=64'd0;end
+                else if(direct_restore_valid_q) begin
+                    restore_pending_q<=1'b1;
+                    for(integer l=0;l<32;l++) restore_pending_data_q[2*l+:2]<=direct_record_q[10*l+:2];
+                end
             end
+`ifdef V5_SIM_ASSERTS
+            always_ff @(posedge clk) if(rst_n && !clear && direct_stage_valid_q && direct_restore_valid_q)
+                $fatal(1,"RESTORE_RECORD_ORDER");
+`endif
 
 
             wire resident_cluster_commit = resident_store_pipe_q &&
@@ -1306,6 +1341,8 @@ module v5_p24_compact_weight_tile_staged_buffer #(
                         .stage_bank(~direct_bank_q),.active_bank(direct_bank_q),.activate(activate_fire),
                         .stage_group(direct_group_q),.rd_group(direct_read_group_q),
                         .stage_weight(direct_record_q),.stage_bias(staged_bias_memory[PE_INDEX]),
+                        .stage_has_restore(restore_pending_q),.stage_restore(restore_pending_data_q),
+                        .rd_restore_q(replay_rsp_restore[PE_INDEX*LANES*2+:LANES*2]),
                         .rd_en(replay_issue_row_q),.rd_mask(replay_cluster_issue_mask_q[active_cluster][local_pe]),
                         .rd_weight_q(active_row_weight[PE_INDEX]),.rd_bias_q(active_row_bias[PE_INDEX]),
                         .rd_mask_q(active_row_mask[PE_INDEX]),

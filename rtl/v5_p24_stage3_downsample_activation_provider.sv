@@ -1,422 +1,196 @@
 `timescale 1ns/1ps
-
-// Compact Stage2 -> Stage3 activation provider.
-//
-// The frozen idx0 Transformer descriptor is 28x28x64 -> 14x14x128, K3,
-// stride 2, padding 1.  Keeping this frame in the normal 14x14x768 resident
-// store would either overflow its spatial index or multiply that store by
-// four.  This bounded ingress instead retains exactly 784 * 2 packed
-// 32-channel records and supplies one ordered activation group per clock.
-//
-// Request mapping is fixed and multiplier/divider free:
-//   group[4:1] = K3 tap 0..8, group[0] = C64 record 0/1
-//   position   = output row-major 0..195
+// Stage-3 ingress: holds the 28x28x64 frame that the repacker hands over and feeds the stride-2 3x3 layer.
+// The frame RAM uses both ports for reading during the layer, so two neighbouring output positions are
+// served in one clock. The request order of the layer is fixed, therefore the addresses are generated here
+// and a request only returns a credit.
+//   position   = output row-major 0..195 (even: the response carries position and position + 1)
+//   group      = tap * 2 + channel block, tap = kh * 3 + kw
 //   input      = (2*out_row-1 + kh, 2*out_col-1 + kw)
-// Padding produces a zero/invalid activation response without a memory read.
-// There is no AXI or DDR port on this module.
 module v5_p24_stage3_downsample_activation_provider #(
     parameter integer LANES = 32,
     parameter integer POS_W = 8,
     parameter integer GROUP_W = 5,
     parameter integer RECORDS = 1568,
-    parameter integer RECORD_ADDR_W = 11,
-    parameter integer FIFO_DEPTH = 4,
-    parameter integer FIFO_PTR_W = $clog2(FIFO_DEPTH),
-    parameter integer FIFO_COUNT_W = $clog2(FIFO_DEPTH + 1)
+    parameter integer RECORD_ADDR_W = 11
 )(
-    input  logic clk,
-    input  logic rst_n,
-    input  logic clear,
-
-    // Sequential whole-frame preload.  The address echo makes a skipped or
-    // duplicated Stage2 handoff record a hard protocol fault.
-    input  logic preload_valid,
-    output logic preload_ready,
+    input  logic clk, rst_n, clear,
+    input  logic preload_valid, output logic preload_ready,
     input  logic [RECORD_ADDR_W-1:0] preload_addr,
     input  logic [LANES*3-1:0] preload_data,
-    input  logic preload_last,
-    output logic preload_done,
-    output logic frame_ready,
-
-    // A published Stage2 frame remains resident across one or more provider
-    // runs.  Its owner may return the lease only after every request and
-    // response obligation has drained.  valid may be asserted early and held;
-    // ready is deliberately a strict quiescence certificate.
-    input  logic frame_release_valid,
-    output logic frame_release_ready,
-
-    input  logic cfg_valid,
-    output logic cfg_ready,
-    output logic busy,
-    output logic done,
-    output logic fault,
-
-    input  logic req_valid,
-    output logic req_ready,
-    input  logic [POS_W-1:0] req_position,
-    input  logic [GROUP_W-1:0] req_group,
-
-    output logic rsp_valid,
-    input  logic rsp_ready,
-    output logic [POS_W-1:0] rsp_position,
-    output logic [GROUP_W-1:0] rsp_group,
-    output logic [LANES*3-1:0] activation_rsp_spike,
+    input  logic preload_last, output logic preload_done, frame_ready,
+    input  logic frame_release_valid, output logic frame_release_ready,
+    input  logic cfg_valid, output logic cfg_ready, busy, done, fault,
+    input  logic req_valid, output logic req_ready,
+    input  logic [POS_W-1:0] req_position, input logic [GROUP_W-1:0] req_group,
+    output logic rsp_valid, input logic rsp_ready,
+    output logic [POS_W-1:0] rsp_position, output logic [GROUP_W-1:0] rsp_group,
+    output logic [LANES*3-1:0] activation_rsp_spike, activation_rsp_spike_odd,
     output logic [LANES-1:0] activation_rsp_lane_valid,
     output logic [24*2*3-1:0] activation_rsp_dw_spike,
     output logic [24*LANES-1:0] activation_rsp_pe_lane_valid,
-
-    output logic [63:0] accepted_requests,
-    output logic [63:0] retired_responses,
-    output logic [63:0] physical_reads,
-    output logic [63:0] padding_responses,
-    output logic [63:0] request_backpressure_cycles,
-    output logic [63:0] response_backpressure_cycles,
-    output logic [63:0] run_cycles
+    output logic [63:0] accepted_requests, retired_responses, physical_reads, padding_responses,
+    output logic [63:0] request_backpressure_cycles, response_backpressure_cycles, run_cycles
 );
-    localparam integer POSITIONS = 196;
-    localparam integer GROUPS = 18;
-
-    (* ram_style = "block" *) logic [LANES*3-1:0]
-        frame_mem [0:RECORDS-1];
-
-    logic frame_ready_q;
-    logic fault_q;
-    logic running_q;
+    localparam integer W = LANES*3;
+    (* ram_style = "block" *) logic [W-1:0] frame_mem [0:RECORDS-1];
+    logic frame_ready_q, fault_q, running_q, issue_done_q;
     logic [RECORD_ADDR_W:0] preload_count_q;
-    logic frame_release_requested_c;
-    logic lifecycle_double_valid;
-    logic frame_release_fire;
+    logic [3:0] row_q, col_q; logic [1:0] kh_q, kw_q; logic blk_q;   // next pair to read
+    logic [POS_W-1:0] pos_q; logic [GROUP_W-1:0] grp_q;
+    logic [4:0] credits_q;                                            // requests not yet answered
 
-    logic [POS_W-1:0] expected_position_q;
-    logic [GROUP_W-1:0] expected_group_q;
-    logic [3:0] output_row_q;
-    logic [3:0] output_col_q;
+    // Address stage, RAM stage, output stage, FIFO.
+    logic a_v, r_v, d_v;
+    logic [RECORD_ADDR_W-1:0] a0_q, a1_q;
+    logic a_ok0, a_ok1, r_ok0, r_ok1, d_ok0, d_ok1;
+    logic [W-1:0] r0_q, r1_q, d0_q, d1_q;
+    logic [W-1:0] f0 [0:7], f1 [0:7];
+    logic [2:0] fw_q, fr_q; logic [3:0] fn_q;
+    logic [POS_W-1:0] rpos_q; logic [GROUP_W-1:0] rgrp_q;
+    wire pop = rsp_valid && rsp_ready;
+    wire issue = running_q && !issue_done_q && (fn_q + 4'(a_v) + 4'(r_v) + 4'(d_v) < 4'd8);
 
-    logic signed [5:0] mapped_input_row;
-    logic signed [5:0] mapped_input_col;
-    logic [1:0] mapped_kh;
-    logic [1:0] mapped_kw;
-    logic mapped_spatial_valid;
-    logic [RECORD_ADDR_W-1:0] mapped_record_addr;
-    logic signed [11:0] mapped_pixel;
+    wire signed [5:0] ir  = $signed({1'b0, row_q, 1'b0}) - 6'sd1 + $signed({4'd0, kh_q});
+    wire signed [5:0] ic0 = $signed({1'b0, col_q, 1'b0}) - 6'sd1 + $signed({4'd0, kw_q});
+    wire signed [6:0] ic1 = 7'(ic0) + 7'sd2;
+    wire signed [11:0] base = ($signed(12'(ir)) <<< 5) - ($signed(12'(ir)) <<< 2);
+    wire row_ok = (ir >= 0) && (ir < 6'sd28);
 
-    logic req_fire;
-    logic rsp_fire;
-    logic read_pipe_valid_q;
-    logic read_pipe_need_data_q;
-    logic [POS_W-1:0] read_pipe_position_q;
-    logic [GROUP_W-1:0] read_pipe_group_q;
-    logic [LANES*3-1:0] read_data_q;
-
-    logic [POS_W-1:0] fifo_position [0:FIFO_DEPTH-1];
-    logic [GROUP_W-1:0] fifo_group [0:FIFO_DEPTH-1];
-    logic [LANES*3-1:0] fifo_spike [0:FIFO_DEPTH-1];
-    logic [LANES-1:0] fifo_lane_valid [0:FIFO_DEPTH-1];
-    logic [FIFO_PTR_W-1:0] fifo_wr_ptr_q;
-    logic [FIFO_PTR_W-1:0] fifo_rd_ptr_q;
-    logic [FIFO_COUNT_W-1:0] fifo_count_q;
-    logic fifo_push;
-    logic fifo_pop;
-    logic response_credit;
-
-    function automatic [FIFO_PTR_W-1:0] next_ptr(
-        input logic [FIFO_PTR_W-1:0] ptr
-    );
-        begin
-            if (ptr == FIFO_PTR_W'(FIFO_DEPTH - 1))
-                next_ptr = '0;
-            else
-                next_ptr = ptr + 1'b1;
-        end
-    endfunction
-
-    always_comb begin
-        // tap = group >> 1.  Explicit cases avoid a divider/modulo in the
-        // address path and make the legal group range self-documenting.
-        mapped_kh = 2'd0;
-        mapped_kw = 2'd0;
-        unique case (expected_group_q[4:1])
-            4'd0: begin mapped_kh = 2'd0; mapped_kw = 2'd0; end
-            4'd1: begin mapped_kh = 2'd0; mapped_kw = 2'd1; end
-            4'd2: begin mapped_kh = 2'd0; mapped_kw = 2'd2; end
-            4'd3: begin mapped_kh = 2'd1; mapped_kw = 2'd0; end
-            4'd4: begin mapped_kh = 2'd1; mapped_kw = 2'd1; end
-            4'd5: begin mapped_kh = 2'd1; mapped_kw = 2'd2; end
-            4'd6: begin mapped_kh = 2'd2; mapped_kw = 2'd0; end
-            4'd7: begin mapped_kh = 2'd2; mapped_kw = 2'd1; end
-            default: begin mapped_kh = 2'd2; mapped_kw = 2'd2; end
-        endcase
-
-        mapped_input_row = $signed({1'b0, output_row_q, 1'b0}) - 6'sd1 +
-                           $signed({4'd0, mapped_kh});
-        mapped_input_col = $signed({1'b0, output_col_q, 1'b0}) - 6'sd1 +
-                           $signed({4'd0, mapped_kw});
-        mapped_spatial_valid = (mapped_input_row >= 0) &&
-            (mapped_input_row < 6'sd28) && (mapped_input_col >= 0) &&
-            (mapped_input_col < 6'sd28);
-
-        // row*28 = row*32 - row*4; two C64 records per pixel.
-        mapped_pixel = ($signed(mapped_input_row) <<< 5) -
-                       ($signed(mapped_input_row) <<< 2) +
-                       $signed(mapped_input_col);
-        mapped_record_addr = RECORD_ADDR_W'(
-            ($signed(mapped_pixel) <<< 1) +
-            $signed({11'd0, expected_group_q[0]}));
+    wire preload_fire = preload_valid && preload_ready;
+    // Port A writes the frame before the layer and reads the even position during it; port B only reads.
+    wire [RECORD_ADDR_W-1:0] addr_a = running_q ? a0_q : preload_addr;
+    always_ff @(posedge clk) begin
+        if (preload_fire) frame_mem[addr_a] <= preload_data;
+        else r0_q <= frame_mem[addr_a];
     end
+    always_ff @(posedge clk) r1_q <= frame_mem[a1_q];
 
-    assign fault = fault_q;
-    assign frame_ready = frame_ready_q;
-    assign busy = running_q || read_pipe_valid_q || (fifo_count_q != 0);
-    // Configuration and frame release are mutually exclusive ownership
-    // transitions.  Neither side may win an ambiguous same-cycle request.
-    // Exact decoding also keeps legacy named-port instances safe while the
-    // new release input is being integrated at their parent boundary: an
-    // omitted/X/Z release cannot poison cfg_ready.
-    always_comb begin
-        frame_release_requested_c = 1'b0;
-        case (frame_release_valid)
-            1'b1: frame_release_requested_c = 1'b1;
-            default: frame_release_requested_c = 1'b0;
-        endcase
-    end
-    assign lifecycle_double_valid = cfg_valid &&
-        frame_release_requested_c;
-    assign frame_release_ready = rst_n && !clear && frame_ready_q &&
-        !fault_q && !running_q && !read_pipe_valid_q &&
-        (fifo_count_q == 0) && !cfg_valid;
-    assign frame_release_fire = frame_release_requested_c &&
-        frame_release_ready;
-    assign cfg_ready = rst_n && !clear && frame_ready_q && !fault_q &&
-                       !running_q && !read_pipe_valid_q &&
-                       (fifo_count_q == 0) &&
-                       !frame_release_requested_c;
-    assign preload_ready = rst_n && !clear && !fault_q && !running_q &&
-                           !read_pipe_valid_q && (fifo_count_q == 0) &&
-                           !frame_ready_q &&
+    assign busy = running_q; assign fault = fault_q; assign frame_ready = frame_ready_q;
+    assign frame_release_ready = rst_n && !clear && frame_ready_q && !fault_q && !running_q && !cfg_valid;
+    assign cfg_ready = rst_n && !clear && frame_ready_q && !fault_q && !running_q && !(frame_release_valid === 1'b1);
+    assign preload_ready = rst_n && !clear && !fault_q && !running_q && !frame_ready_q &&
                            (preload_addr == RECORD_ADDR_W'(preload_count_q));
-
-    assign rsp_valid = (fifo_count_q != 0);
-    assign rsp_position = fifo_position[fifo_rd_ptr_q];
-    assign rsp_group = fifo_group[fifo_rd_ptr_q];
-    assign activation_rsp_spike = fifo_spike[fifo_rd_ptr_q];
-    assign activation_rsp_lane_valid = fifo_lane_valid[fifo_rd_ptr_q];
-    assign activation_rsp_dw_spike = '0;
-    assign activation_rsp_pe_lane_valid = '0;
-    assign rsp_fire = rsp_valid && rsp_ready;
-    assign fifo_pop = rsp_fire;
-
-    // Registered occupancy credit severs the combinational rsp_ready ->
-    // req_ready return path across the shared fabric while sustaining II=1
-    // (steady-state occupancy is 1 + 1 = 2 < FIFO_DEPTH=4).
-    assign response_credit =
-        ({1'b0, fifo_count_q} + read_pipe_valid_q) < FIFO_DEPTH;
-    assign req_ready = rst_n && !clear && running_q && !fault_q &&
-                       response_credit &&
-                       (req_position == expected_position_q) &&
-                       (req_group == expected_group_q);
-    assign req_fire = req_valid && req_ready;
-    assign fifo_push = read_pipe_valid_q;
+    assign req_ready = running_q && !fault_q && (credits_q < 5'd16);
+    assign rsp_valid = (fn_q != 0) && (credits_q != 0);
+    assign rsp_position = rpos_q; assign rsp_group = rgrp_q;
+    assign activation_rsp_spike = f0[fr_q]; assign activation_rsp_spike_odd = f1[fr_q];
+    assign activation_rsp_lane_valid = '1;       // padding is a zero spike value
+    assign activation_rsp_dw_spike = '0; assign activation_rsp_pe_lane_valid = '0;
+    wire req_fire = req_valid && req_ready;
 
     always_ff @(posedge clk) begin
-        done <= 1'b0;
-        preload_done <= 1'b0;
-
+        a0_q <= RECORD_ADDR_W'(((base + 12'(ic0)) <<< 1) + $signed({11'd0, blk_q}));
+        a1_q <= RECORD_ADDR_W'(((base + 12'(ic1)) <<< 1) + $signed({11'd0, blk_q}));
+        a_ok0 <= row_ok && (ic0 >= 0) && (ic0 < 6'sd28); a_ok1 <= row_ok && (ic1 < 7'sd28);
+        r_ok0 <= a_ok0; r_ok1 <= a_ok1; d_ok0 <= r_ok0; d_ok1 <= r_ok1;
+        d0_q <= r0_q; d1_q <= r1_q;
+        if (d_v) begin f0[fw_q] <= d_ok0 ? d0_q : '0; f1[fw_q] <= d_ok1 ? d1_q : '0; end
+    end
+    always_ff @(posedge clk) begin
+        done <= 1'b0; preload_done <= 1'b0;
         if (!rst_n || clear) begin
-            frame_ready_q <= 1'b0;
-            fault_q <= 1'b0;
-            running_q <= 1'b0;
-            preload_count_q <= '0;
-            expected_position_q <= '0;
-            expected_group_q <= '0;
-            output_row_q <= '0;
-            output_col_q <= '0;
-            read_pipe_valid_q <= 1'b0;
-            read_pipe_need_data_q <= 1'b0;
-            read_pipe_position_q <= '0;
-            read_pipe_group_q <= '0;
-            read_data_q <= '0;
-            fifo_wr_ptr_q <= '0;
-            fifo_rd_ptr_q <= '0;
-            fifo_count_q <= '0;
-            accepted_requests <= '0;
-            retired_responses <= '0;
-            physical_reads <= '0;
-            padding_responses <= '0;
-            request_backpressure_cycles <= '0;
-            response_backpressure_cycles <= '0;
-            run_cycles <= '0;
+            frame_ready_q <= 1'b0; fault_q <= 1'b0; running_q <= 1'b0; issue_done_q <= 1'b0; preload_count_q <= '0;
+            row_q <= '0; col_q <= '0; kh_q <= '0; kw_q <= '0; blk_q <= 1'b0; pos_q <= '0; grp_q <= '0; credits_q <= '0;
+            a_v <= 1'b0; r_v <= 1'b0; d_v <= 1'b0; fw_q <= '0; fr_q <= '0; fn_q <= '0; rpos_q <= '0; rgrp_q <= '0;
+            accepted_requests <= '0; retired_responses <= '0; physical_reads <= '0; padding_responses <= '0;
+            request_backpressure_cycles <= '0; response_backpressure_cycles <= '0; run_cycles <= '0;
         end else begin
-            // A simultaneous run acquisition and lease return is ambiguous.
-            // Fail closed: both ready signals are low combinationally and the
-            // sticky fault prevents either transition from taking effect.
-            if (lifecycle_double_valid)
-                fault_q <= 1'b1;
-
-            if (frame_release_fire) begin
-                frame_ready_q <= 1'b0;
-                preload_count_q <= '0;
-            end
-
+            if (frame_release_valid && frame_release_ready) begin frame_ready_q <= 1'b0; preload_count_q <= '0; end
             if (preload_valid) begin
-                if (!preload_ready ||
-                    (preload_last !=
-                     (preload_count_q == RECORDS - 1))) begin
-                    fault_q <= 1'b1;
-                end else begin
-                    frame_mem[preload_addr] <= preload_data;
+                if (!preload_ready || (preload_last != (preload_count_q == RECORDS-1))) fault_q <= 1'b1;
+                else begin
                     preload_count_q <= preload_count_q + 1'b1;
-                    if (preload_last) begin
-                        frame_ready_q <= 1'b1;
-                        preload_done <= 1'b1;
-                    end
+                    if (preload_last) begin frame_ready_q <= 1'b1; preload_done <= 1'b1; end
                 end
             end
-
             if (cfg_valid) begin
-                if (!cfg_ready) begin
-                    fault_q <= 1'b1;
-                end else begin
-                    running_q <= 1'b1;
-                    expected_position_q <= '0;
-                    expected_group_q <= '0;
-                    output_row_q <= '0;
-                    output_col_q <= '0;
-                    read_pipe_valid_q <= 1'b0;
-                    fifo_wr_ptr_q <= '0;
-                    fifo_rd_ptr_q <= '0;
-                    fifo_count_q <= '0;
-                    accepted_requests <= '0;
-                    retired_responses <= '0;
-                    physical_reads <= '0;
-                    padding_responses <= '0;
-                    request_backpressure_cycles <= '0;
-                    response_backpressure_cycles <= '0;
-                    run_cycles <= '0;
+                if (!cfg_ready) fault_q <= 1'b1;
+                else begin
+                    running_q <= 1'b1; issue_done_q <= 1'b0; credits_q <= '0;
+                    row_q <= '0; col_q <= '0; kh_q <= '0; kw_q <= '0; blk_q <= 1'b0;
+                    rpos_q <= '0; rgrp_q <= '0;
+                    accepted_requests <= '0; retired_responses <= '0; physical_reads <= '0; run_cycles <= '0;
                 end
             end
-
-            if (running_q)
-                run_cycles <= run_cycles + 64'd1;
-            if (req_valid && running_q && !req_ready)
-                request_backpressure_cycles <=
-                    request_backpressure_cycles + 64'd1;
-            if (req_valid && running_q &&
-                ((req_position != expected_position_q) ||
-                 (req_group != expected_group_q))) begin
-                fault_q <= 1'b1;
-                running_q <= 1'b0;
-            end
-            if (rsp_valid && !rsp_ready)
-                response_backpressure_cycles <=
-                    response_backpressure_cycles + 64'd1;
-
-            // BRAM read and one-cycle request metadata pipeline.
-            read_pipe_valid_q <= req_fire;
-            if (req_fire) begin
-                read_pipe_need_data_q <= mapped_spatial_valid;
-                read_pipe_position_q <= req_position;
-                read_pipe_group_q <= req_group;
-                accepted_requests <= accepted_requests + 64'd1;
-                if (mapped_spatial_valid) begin
-                    if (mapped_record_addr >= RECORDS) begin
-                        fault_q <= 1'b1;
-                        running_q <= 1'b0;
-                        read_pipe_valid_q <= 1'b0;
-                    end else begin
-                        read_data_q <= frame_mem[mapped_record_addr];
-                        physical_reads <= physical_reads + 64'd1;
-                    end
-                end else begin
-                    read_data_q <= '0;
-                    padding_responses <= padding_responses + 64'd1;
-                end
-
-                if (expected_group_q == GROUPS - 1) begin
-                    expected_group_q <= '0;
-                    if (expected_position_q == POSITIONS - 1) begin
-                        expected_position_q <= expected_position_q;
-                    end else begin
-                        expected_position_q <= expected_position_q + 1'b1;
-                        if (output_col_q == 4'd13) begin
-                            output_col_q <= '0;
-                            output_row_q <= output_row_q + 1'b1;
-                        end else begin
-                            output_col_q <= output_col_q + 1'b1;
+            if (running_q) run_cycles <= run_cycles + 64'd1;
+            if (req_valid && running_q && !req_ready) request_backpressure_cycles <= request_backpressure_cycles + 64'd1;
+            if (rsp_valid && !rsp_ready) response_backpressure_cycles <= response_backpressure_cycles + 64'd1;
+            a_v <= issue; r_v <= a_v; d_v <= r_v;
+            if (issue) begin
+                physical_reads <= physical_reads + 64'd2;
+                blk_q <= !blk_q;
+                if (blk_q) begin
+                    kw_q <= (kw_q == 2'd2) ? 2'd0 : kw_q + 2'd1;
+                    if (kw_q == 2'd2) begin
+                        kh_q <= (kh_q == 2'd2) ? 2'd0 : kh_q + 2'd1;
+                        if (kh_q == 2'd2) begin
+                            col_q <= (col_q == 4'd12) ? 4'd0 : col_q + 4'd2;
+                            if (col_q == 4'd12) begin row_q <= row_q + 4'd1; if (row_q == 4'd13) issue_done_q <= 1'b1; end
                         end
                     end
-                end else begin
-                    expected_group_q <= expected_group_q + 1'b1;
                 end
             end
-
-            if (fifo_push) begin
-                fifo_position[fifo_wr_ptr_q] <= read_pipe_position_q;
-                fifo_group[fifo_wr_ptr_q] <= read_pipe_group_q;
-                fifo_spike[fifo_wr_ptr_q] <=
-                    read_pipe_need_data_q ? read_data_q : '0;
-                fifo_lane_valid[fifo_wr_ptr_q] <=
-                    read_pipe_need_data_q ? {LANES{1'b1}} : '0;
-                fifo_wr_ptr_q <= next_ptr(fifo_wr_ptr_q);
+            if (d_v) fw_q <= fw_q + 3'd1;
+            if (pop) begin
+                fr_q <= fr_q + 3'd1; retired_responses <= retired_responses + 64'd1;
+                rgrp_q <= (rgrp_q == GROUP_W'(17)) ? '0 : rgrp_q + 1'b1;
+                if (rgrp_q == GROUP_W'(17)) rpos_q <= rpos_q + POS_W'(2);
+                if (rgrp_q == GROUP_W'(17) && rpos_q == POS_W'(194)) begin running_q <= 1'b0; done <= 1'b1; end
             end
-            if (fifo_pop) begin
-                fifo_rd_ptr_q <= next_ptr(fifo_rd_ptr_q);
-                retired_responses <= retired_responses + 64'd1;
-                if ((rsp_position == POSITIONS - 1) &&
-                    (rsp_group == GROUPS - 1)) begin
-                    running_q <= 1'b0;
-                    done <= 1'b1;
-                end
-            end
-            unique case ({fifo_push, fifo_pop})
-                2'b10: fifo_count_q <= fifo_count_q + 1'b1;
-                2'b01: fifo_count_q <= fifo_count_q - 1'b1;
-                default: fifo_count_q <= fifo_count_q;
-            endcase
+            fn_q <= fn_q + 4'(d_v) - 4'(pop);
+            if (req_fire) accepted_requests <= accepted_requests + 64'd1;
+            if (running_q) credits_q <= credits_q + 5'(req_fire) - 5'(pop);
         end
     end
-
 `ifdef V5_SIM_ASSERTS
-    // synthesis translate_off
-    logic stalled_q;
-    logic [POS_W+GROUP_W+LANES*3+LANES-1:0] held_rsp_q;
-    initial begin
-        if ((LANES != 32) || (POS_W < 8) || (GROUP_W < 5) ||
-            (RECORDS != 1568) || (FIFO_DEPTH < 3))
-            $fatal(1, "P24_STAGE3_INGRESS_STATIC_CONTRACT");
-    end
+    logic [POS_W-1:0] chk_pos; logic [GROUP_W-1:0] chk_grp;
     always_ff @(posedge clk) begin
-        if (!rst_n || clear) begin
-            stalled_q <= 1'b0;
-            held_rsp_q <= '0;
-        end else begin
-            if (req_valid && running_q &&
-                ((req_position != expected_position_q) ||
-                 (req_group != expected_group_q)))
-                $fatal(1, "P24_STAGE3_INGRESS_REQUEST_ORDER");
-            if (req_fire && mapped_spatial_valid &&
-                (mapped_record_addr >= RECORDS))
-                $fatal(1, "P24_STAGE3_INGRESS_READ_BOUND");
-            if (fifo_push && (fifo_count_q == FIFO_DEPTH) && !fifo_pop)
-                $fatal(1, "P24_STAGE3_INGRESS_FIFO_OVERFLOW");
-            if (rsp_fire && (fifo_count_q == 0))
-                $fatal(1, "P24_STAGE3_INGRESS_FIFO_UNDERFLOW");
-            if (lifecycle_double_valid &&
-                (cfg_ready || frame_release_ready))
-                $fatal(1, "P24_STAGE3_INGRESS_LIFECYCLE_DOUBLE_VALID");
-            if (frame_release_fire &&
-                (running_q || read_pipe_valid_q || (fifo_count_q != 0)))
-                $fatal(1, "P24_STAGE3_INGRESS_RELEASE_BEFORE_QUIESCENCE");
-            if (stalled_q &&
-                ({rsp_position, rsp_group, activation_rsp_spike,
-                  activation_rsp_lane_valid} !== held_rsp_q))
-                $fatal(1, "P24_STAGE3_INGRESS_STALL_UNSTABLE");
-            stalled_q <= rsp_valid && !rsp_ready;
-            if (rsp_valid && !rsp_ready)
-                held_rsp_q <= {rsp_position, rsp_group,
-                               activation_rsp_spike,
-                               activation_rsp_lane_valid};
+        if (!rst_n || clear || (cfg_valid && cfg_ready)) begin chk_pos <= '0; chk_grp <= '0; end
+        else if (req_fire) begin
+            if (req_position != chk_pos || req_group != chk_grp) $fatal(1, "P24_STAGE3_INGRESS_REQUEST_ORDER");
+            chk_grp <= (chk_grp == 17) ? '0 : chk_grp + 1'b1; if (chk_grp == 17) chk_pos <= chk_pos + 2;
+        end
+        if (rst_n && !clear) begin
+            if (fn_q > 8 || (d_v && fn_q == 8 && !pop)) $fatal(1, "P24_STAGE3_INGRESS_FIFO_OVERFLOW");
+            if (a_v && ((a_ok0 && a0_q >= RECORDS) || (a_ok1 && a1_q >= RECORDS))) $fatal(1, "P24_STAGE3_INGRESS_READ_BOUND");
         end
     end
-    // synthesis translate_on
 `endif
+endmodule
+
+// Reads the Ping-Pong Buffer for the Q, K and V layers of the first Stage-3 block. One buffer read returns all
+// 128 channels of a position, so two reads fill the four 32-channel groups of a position pair: the array gets
+// two positions per clock, as from its own activation RAM.
+module pingpong_pair_reader (
+    input  logic clk, rst_n, clear, start,
+    output logic rd_valid, input logic rd_ready, output logic [7:0] rd_position,
+    input  logic rs_valid, output logic rs_ready, input logic [383:0] rs_data, input logic rs_odd,
+    input  logic req_valid, output logic req_ready,
+    output logic rsp_valid, input logic rsp_ready, output logic [7:0] rsp_position, output logic [1:0] rsp_group,
+    output logic [95:0] rsp_even, rsp_odd
+);
+    logic run_q, issued_q, even_v, out_v; logic [7:0] pos_q; logic [4:0] credits_q;
+    logic [383:0] even_q; logic [383:0] oe_q, oo_q; logic [1:0] g_q; logic [7:0] opos_q;
+    assign rd_valid = run_q && !issued_q; assign rd_position = pos_q;
+    assign req_ready = run_q && (credits_q < 5'd16);
+    assign rsp_valid = out_v && (credits_q != 0);
+    assign rsp_position = opos_q; assign rsp_group = g_q; assign rsp_even = oe_q[95:0]; assign rsp_odd = oo_q[95:0];
+    wire pop = rsp_valid && rsp_ready, last = pop && (g_q == 2'd3);
+    assign rs_ready = run_q && (rs_odd ? (even_v && (!out_v || last)) : !even_v);
+    wire take = rs_valid && rs_ready;
+    always_ff @(posedge clk) begin
+        if (take && !rs_odd) even_q <= rs_data;
+        if (take && rs_odd) begin oe_q <= even_q; oo_q <= rs_data; end
+        else if (pop) begin oe_q <= oe_q >> 96; oo_q <= oo_q >> 96; end
+        if (!rst_n || clear) begin run_q <= 1'b0; issued_q <= 1'b0; even_v <= 1'b0; out_v <= 1'b0; pos_q <= '0; credits_q <= '0; g_q <= '0; opos_q <= '0; end
+        else if (start) begin run_q <= 1'b1; issued_q <= 1'b0; even_v <= 1'b0; out_v <= 1'b0; pos_q <= '0; credits_q <= '0; g_q <= '0; opos_q <= '0; end
+        else if (run_q) begin
+            if (rd_valid && rd_ready) begin pos_q <= pos_q + 8'd1; if (pos_q == 8'd195) issued_q <= 1'b1; end
+            if (take) even_v <= !rs_odd;
+            if (take && rs_odd) out_v <= 1'b1; else if (last) out_v <= 1'b0;
+            if (pop) g_q <= g_q + 2'd1;
+            if (last) begin opos_q <= opos_q + 8'd2; if (opos_q == 8'd194) run_q <= 1'b0; end
+            credits_q <= credits_q + 5'(req_valid && req_ready) - 5'(pop);
+        end
+    end
 endmodule

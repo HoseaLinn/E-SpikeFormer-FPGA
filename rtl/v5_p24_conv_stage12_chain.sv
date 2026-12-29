@@ -33,6 +33,8 @@ module v5_p24_conv_stage12_chain #(
     // Default-off overlap candidate.  When enabled, Stage1 may consume a
     // prefix whose provider and identity records have both physically
     // committed while Stem continues producing later rows.
+    // Early Stem of the next image overlaps the array work of this image. Off in the serial ablation build.
+    parameter integer EARLY_STEM = 1,
     parameter integer ENABLE_STEM_STAGE1_ROW_STREAMING = 0,
     // Exact RGB K7 Stem issue width.  One preserves the retained production
     // implementation; four selects the independently bit-exact four-bank
@@ -858,6 +860,24 @@ module v5_p24_conv_stage12_chain #(
     logic [3:0] stem_drain_q = 4'hF;
     logic stem_pending_start_q = 1'b0;
     logic stem_busy_raw;
+    // Early Stem: once the RGB frame of the next image is complete, its Stem starts at once; the results wait in
+    // u_stem_elastic until the array lends its activation RAM. The first image after a clear or after new Stem weights
+    // still waits for the supervisor, so no frame is ever computed with half-loaded weights.
+    logic stem_rgb_full_q, stem_auto_q, stem_early_q, stem_early_start_q, stem_hold, stem_elastic_empty, stem_elastic_fault;
+    logic stem_pos_valid, stem_pos_ready; logic [47:0] stem_pos_spike; logic [159:0] stem_pos_q10;
+    wire stem_supervisor_start = stem_start && !stem_early_q;
+    wire stem_go = stem_early_start_q || stem_supervisor_start;
+    always_ff @(posedge clk) begin
+        if (!rst_n || clear) begin
+            stem_rgb_full_q <= 1'b0; stem_auto_q <= 1'b0; stem_early_q <= 1'b0; stem_early_start_q <= 1'b0;
+        end else begin
+            stem_early_start_q <= (EARLY_STEM != 0) && stem_rgb_full_q && stem_auto_q && !stem_busy && !stem_early_q && !stem_early_start_q && !stem_go &&
+                                  !stem_weight_cut_valid_q && !stem_bias_cut_valid_q;
+            if (stem_early_start_q) stem_early_q <= 1'b1; else if (stem_start) stem_early_q <= 1'b0;
+            if (stem_go) stem_rgb_full_q <= 1'b0; else if (stem_image_cut_pop && stem_image_cut_addr_q == 16'd50175) stem_rgb_full_q <= 1'b1;
+            if (stem_weight_cut_pop || stem_bias_cut_pop) stem_auto_q <= 1'b0; else if (stem_supervisor_start) stem_auto_q <= 1'b1;
+        end
+    end
     wire stem_awake = stem_clk_en_q && stem_awake_pipe_q[5];
 
     assign stem_image_wr_ready = stem_image_resident_write_ready &&
@@ -890,7 +910,7 @@ module v5_p24_conv_stage12_chain #(
     // this module's output ready would not stop the supervisor's internal
     // start_fire.
     wire resident_start_idle_q_ok =
-        rst_n && !clear && !stem_busy &&
+        rst_n && !clear && (!stem_busy || stem_early_q || stem_early_start_q) &&
         !stem_image_cut_valid_q && !stem_weight_cut_valid_q &&
         !stem_bias_cut_valid_q;
     assign resident_start_permit = resident_start_idle_q_ok &&
@@ -1020,7 +1040,7 @@ module v5_p24_conv_stage12_chain #(
         stem_image_wr_valid || stem_weight_wr_valid || stem_bias_wr_valid ||
         stem_image_cut_valid_q || stem_weight_cut_valid_q || stem_bias_cut_valid_q ||
         phase_packer_begin_valid || stripe_frame_begin_valid ||
-        stem_start || stem_pending_start_q || stem_busy_raw ||
+        stem_go || stem_rgb_full_q || stem_pending_start_q || stem_busy_raw ||
         stem_done_raw || stem_mid_done_q || stem_done_q ||
         stem_result_valid_raw || stem_mid_q6_valid_q ||
         stem_output_wr_valid_raw || stem_mid_spike_valid_q ||
@@ -1050,7 +1070,7 @@ module v5_p24_conv_stage12_chain #(
 
             if (clear)
                 stem_pending_start_q <= 1'b0;
-            else if (stem_start && !stem_awake)
+            else if (stem_go && !stem_awake)
                 stem_pending_start_q <= 1'b1;
             else if (stem_awake)
                 stem_pending_start_q <= 1'b0;
@@ -1103,7 +1123,7 @@ module v5_p24_conv_stage12_chain #(
     end
     assign stem_done = stem_done_q;
 
-    wire stem_start_to_core = (stem_start && stem_awake) || (stem_pending_start_q && stem_awake);
+    wire stem_start_to_core = (stem_go && stem_awake) || (stem_pending_start_q && stem_awake);
     assign stem_busy = stem_busy_raw || stem_pending_start_q ||
         stem_mid_done_q || stem_mid_q6_valid_q || stem_mid_spike_valid_q ||
         stem_done_q || packer_stem_q6_valid_q || packer_stem_spike_valid_q;
@@ -1133,6 +1153,7 @@ module v5_p24_conv_stage12_chain #(
             v5_conv_stem16_tap4_snn_core #(
                 .NATIVE_INPUT_DSP(STEM_NATIVE_INPUT_DSP)
             ) u_stem (
+                .hold(stem_hold),
                 .clk(stem_clk), .rst_n(rst_n),
                 .image_wr_valid(stem_image_cut_pop),
                 .image_wr_addr(stem_image_cut_addr_q),
@@ -1143,9 +1164,9 @@ module v5_p24_conv_stage12_chain #(
                 .bias_wr_valid(stem_bias_cut_pop),
                 .bias_wr_addr(stem_bias_cut_addr_q),
                 .bias_wr_data(stem_bias_cut_data_q),
-                .cfg_out_row_start(phase_lease_active ?
+                .cfg_out_row_start((ENABLE_PHASE_MORPH_STEM != 0) ?
                     16'd0 : {9'd0, schedule_stem_row_start}),
-                .cfg_out_row_count(phase_lease_active ?
+                .cfg_out_row_count((ENABLE_PHASE_MORPH_STEM != 0) ?
                     16'd112 : {10'd0, schedule_tile_row_count}),
                 .start(stem_start_to_core), .busy(stem_busy_raw), .done(stem_done_raw),
                 .result_valid(stem_result_valid_raw),
@@ -1171,9 +1192,9 @@ module v5_p24_conv_stage12_chain #(
                 .bias_wr_valid(stem_bias_cut_pop),
                 .bias_wr_addr(stem_bias_cut_addr_q),
                 .bias_wr_data(stem_bias_cut_data_q),
-                .cfg_out_row_start(phase_lease_active ?
+                .cfg_out_row_start((ENABLE_PHASE_MORPH_STEM != 0) ?
                     16'd0 : {9'd0, schedule_stem_row_start}),
-                .cfg_out_row_count(phase_lease_active ?
+                .cfg_out_row_count((ENABLE_PHASE_MORPH_STEM != 0) ?
                     16'd112 : {10'd0, schedule_tile_row_count}),
                 .start(stem_start_to_core), .busy(stem_busy_raw), .done(stem_done_raw),
                 .result_valid(stem_result_valid_raw),
@@ -1190,6 +1211,15 @@ module v5_p24_conv_stage12_chain #(
         end
     endgenerate
 
+    stem_elastic_buffer #(.DEPTH_LOG2(12)) u_stem_elastic (
+        .clk(clk), .rst_n(rst_n), .clear(clear), .stem_active(stem_busy),
+        .stem_spike_valid(packer_stem_spike_valid_q), .stem_spike_data(packer_stem_spike_data_q),
+        .stem_q6_valid(packer_stem_q6_valid_q), .stem_q6_channel(packer_stem_q6_out_q), .stem_q6_value(packer_stem_q6_val_q),
+        .hold(stem_hold), .empty(stem_elastic_empty), .fault(stem_elastic_fault),
+        .pos_valid(stem_pos_valid), .pos_ready(stem_pos_ready), .pos_spike(stem_pos_spike), .pos_q10(stem_pos_q10));
+    logic stem_packer_fault;
+    assign phase_capture_fault = stem_packer_fault || stem_elastic_fault;
+
     v5_p24_stem_phase_packer #(
         .ENABLE_PHASE_MORPH_STEM(ENABLE_PHASE_MORPH_STEM),
         .POSITION_COUNT(12544), .POS_W(14),
@@ -1200,14 +1230,8 @@ module v5_p24_conv_stage12_chain #(
         .begin_ready(phase_packer_begin_ready),
         .begin_epoch(phase_epoch),
         .capture_active(phase_capture_active),
-        .complete(phase_capture_complete), .fault(phase_capture_fault),
-        .stem_spike_valid(packer_stem_spike_valid_q),
-        .stem_spike_position(packer_stem_spike_addr_q),
-        .stem_spike_data(packer_stem_spike_data_q),
-        .stem_q6_valid(packer_stem_q6_valid_q),
-        .stem_q6_position(packer_stem_q6_pos_q),
-        .stem_q6_channel(packer_stem_q6_out_q),
-        .stem_q6_value(packer_stem_q6_val_q),
+        .complete(phase_capture_complete), .fault(stem_packer_fault),
+        .pos_valid(stem_pos_valid), .pos_ready(stem_pos_ready), .pos_spike(stem_pos_spike), .pos_q10(stem_pos_q10),
         .provider_wr_valid(phase_provider_packer_wr_valid),
         .provider_wr_ready(phase_provider_packer_wr_ready),
         .provider_wr_bank(phase_provider_raw_wr_bank),
@@ -1223,9 +1247,7 @@ module v5_p24_conv_stage12_chain #(
         .identity_wr_idle(phase_identity_raw_wr_idle),
         .row_commit_valid(phase_row_commit_valid),
         .row_commit_epoch(phase_row_commit_epoch),
-        .committed_row_count(phase_committed_row_count),
-        .accepted_positions(), .accepted_scalars(),
-        .emitted_provider_records(), .emitted_identity_pairs()
+        .committed_row_count(phase_committed_row_count)
     );
 
     v5_p24_stem_stripe_buffer #(
@@ -1237,10 +1259,10 @@ module v5_p24_conv_stage12_chain #(
         .frame_begin_done(stripe_frame_begin_done),
         .frame_global_row_start(schedule_stem_row_start),
         .frame_row_count(schedule_tile_row_count[4:0]),
-        .stem_spike_valid(stripe_stem_spike_valid_q),
+        .stem_spike_valid(stripe_stem_spike_valid_q && (ENABLE_PHASE_MORPH_STEM == 0)),
         .stem_spike_position(stripe_stem_spike_addr_q),
         .stem_spike_data(stripe_stem_spike_data_q),
-        .stem_q6_valid(stripe_stem_q6_valid_q),
+        .stem_q6_valid(stripe_stem_q6_valid_q && (ENABLE_PHASE_MORPH_STEM == 0)),
         .stem_q6_position(stripe_stem_q6_pos_q),
         .stem_q6_channel(stripe_stem_q6_out_q),
         .stem_q6_value(stripe_stem_q6_val_q),
@@ -1865,7 +1887,7 @@ module v5_p24_conv_stage12_chain #(
         .stripe_frame_commit_ready(stripe_frame_commit_ready),
         .stripe_frame_complete(stripe_frame_complete),
         .stripe_frame_fault(stripe_frame_fault),
-        .stem_start(stem_start), .stem_busy(stem_busy),
+        .stem_start(stem_start), .stem_busy(stem_busy && !stem_early_q),
         .stem_done(stem_done),
         .phase_lease_active(phase_lease_active),
         .phase_epoch(phase_epoch),
@@ -2329,7 +2351,7 @@ module v5_p24_conv_stage12_chain #(
                 (stem_image_cut_valid_q || stem_weight_cut_valid_q ||
                  stem_bias_cut_valid_q))
                 $fatal(1, "P24_STAGE12_START_WITH_PENDING_STEM_RESIDENT");
-            if (stem_start &&
+            if (stem_go &&
                 (stem_image_cut_valid_q || stem_weight_cut_valid_q ||
                  stem_bias_cut_valid_q))
                 $fatal(1, "P24_STAGE12_STEM_START_WITH_PENDING_RESIDENT");

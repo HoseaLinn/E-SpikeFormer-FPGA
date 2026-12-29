@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-command launcher for ZCU102 300.000 MHz (BUILD_ID=0x26122721) SD-card image-storage inference.
+"""One-command launcher for ZCU102 300.000 MHz (BUILD_ID=0x26122811) SD-card image-storage inference.
 
 Usage examples:
   python run_sd.py                               # Full 50,000-image (5,000 x 10) SD-card inference + INA226 PL7 power report

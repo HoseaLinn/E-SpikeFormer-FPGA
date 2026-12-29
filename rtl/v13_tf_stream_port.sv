@@ -5,11 +5,12 @@
 //   restart: one pulse per campaign. Outstanding bursts are drained and dropped, then the stream starts again.
 module v13_tf_stream_port #(
     parameter logic [31:0] BASE = 32'h2500_0000,   // 4 KiB aligned, so a 256-byte burst never crosses a 4 KiB line
-    parameter integer WORDS = 265383,              // 128-bit words per image
+    parameter integer REM_W = 20,
     parameter integer FIFO_LOG2 = 12,
     parameter integer MAX_OUTSTANDING = 8
 )(
     input  logic clk, rst_n, restart,
+    input  logic [REM_W-1:0] words,                // 128-bit words per image, stable from 'restart' on
     output logic m_valid, input logic m_ready, output logic [127:0] m_data,
     output logic flushing,                         // the engine drops what it still holds of the old stream
     output logic fault,
@@ -20,8 +21,8 @@ module v13_tf_stream_port #(
     input  logic m_axi_rvalid, m_axi_rlast, output logic m_axi_rready
 );
     localparam integer DEPTH = 1 << FIFO_LOG2;
-    localparam integer REM_W = $clog2(WORDS + 1);
-    localparam integer TAIL = (WORDS % 16 == 0) ? 16 : WORDS % 16;
+    logic [REM_W-1:0] words_q; logic [3:0] tail_q; // length of the last burst minus one
+    always_ff @(posedge clk) begin words_q <= words; tail_q <= words_q[3:0] - 4'd1; end
     logic run_q, drain_q;
     logic [FIFO_LOG2-1:0] wr_q, rd_q;
     logic [FIFO_LOG2:0] reserved_q, avail_q;       // words requested or stored; words readable
@@ -63,22 +64,22 @@ module v13_tf_stream_port #(
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             run_q <= 1'b0; drain_q <= 1'b0; m_axi_arvalid <= 1'b0; bursts_q <= '0; fault <= 1'b0;
-            space_q <= 1'b0; line_q <= BASE[31:8]; remain_q <= REM_W'(WORDS); m_axi_arlen <= 8'd15;
+            space_q <= 1'b0; line_q <= BASE[31:8]; remain_q <= words_q; m_axi_arlen <= 8'd15;
         end else begin
             if (restart) begin drain_q <= 1'b1; run_q <= 1'b1; end
             else if (flush) drain_q <= 1'b0;
-            if (ar_load) begin m_axi_arvalid <= 1'b1; m_axi_arlen <= last_burst ? 8'(TAIL - 1) : 8'd15; end
+            if (ar_load) begin m_axi_arvalid <= 1'b1; m_axi_arlen <= last_burst ? 8'(tail_q) : 8'd15; end
             if (ar_fire) begin
                 m_axi_arvalid <= 1'b0;
                 line_q <= last_burst ? BASE[31:8] : line_q + 24'd1;
-                remain_q <= last_burst ? REM_W'(WORDS) : remain_q - REM_W'(16);
+                remain_q <= last_burst ? words_q : remain_q - REM_W'(16);
             end
-            if (flush) begin line_q <= BASE[31:8]; remain_q <= REM_W'(WORDS); end
+            if (flush) begin line_q <= BASE[31:8]; remain_q <= words_q; end
             bursts_q <= bursts_q + 4'(ar_fire) - 4'(m_axi_rvalid && m_axi_rlast);
             // Conservative by one burst: the reservation of an address that fires now is seen one clock later.
             space_q <= (reserved_q <= (FIFO_LOG2+1)'(DEPTH - 48));
             if (restart) fault <= 1'b0;
-            else if (m_axi_rvalid && m_axi_rresp[1] && !drain_q) fault <= 1'b1;
+            else if ((m_axi_rvalid && m_axi_rresp[1] && !drain_q) || (flush && words_q == 0)) fault <= 1'b1;
         end
         if (!rst_n || flush || drain_q) begin
             wr_q <= '0; rd_q <= '0; avail_q <= '0; reserved_q <= '0;
@@ -94,7 +95,7 @@ module v13_tf_stream_port #(
         end
     end
 `ifdef V5_SIM_ASSERTS
-    initial if (BASE[11:0] != 0 || WORDS < 17) $fatal(1, "TF_STREAM_PORT_PARAMETERS");
+    initial if (BASE[11:0] != 0) $fatal(1, "TF_STREAM_PORT_PARAMETERS");
     always_ff @(posedge clk) if (rst_n && !drain_q) begin
         if (reserved_q > DEPTH || avail_q > reserved_q || owed_q > 4 || on_q > 4) $fatal(1, "TF_STREAM_FIFO_BOUNDS");
         if (m_axi_rvalid && bursts_q == 0) $fatal(1, "TF_STREAM_UNREQUESTED_BEAT");

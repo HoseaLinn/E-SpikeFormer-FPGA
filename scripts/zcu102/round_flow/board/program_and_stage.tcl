@@ -205,7 +205,41 @@ foreach r $regions {
     }
 }
 
+
+# Auto-load runtime Conv weight address table & TF stream length if supported (REG_WEIGHT_MAGIC 0x260 == 0x57545231)
 targets -set -nocase -filter {name =~ "PSU*"}
+if {[rd 0xA0000260] == 0x57545231} {
+    set conv_tbl "$payloads/conv_table.bin"
+    set tf_strm  "$payloads/tf_stream.bin"
+    if {![file isfile $conv_tbl] || ![file isfile $tf_strm]} {
+        disconnect
+        error "Missing runtime weight tables: $conv_tbl"
+    }
+    set wt_before [rd 0xA000027C]
+    set wt_fh [open $conv_tbl rb]
+    fconfigure $wt_fh -translation binary
+    set wt_n 0
+    while {[string length [set wt_rec [read $wt_fh 20]]] == 20} {
+        binary scan $wt_rec iuiuiuiuiu wt_slot wt_d0 wt_d1 wt_d2 wt_d3
+        mwr -force 0xA0000268 [format "0x%08x" [expr {wide($wt_d0) & wide(0xFFFFFFFF)}]]
+        mwr -force 0xA000026C [format "0x%08x" [expr {wide($wt_d1) & wide(0xFFFFFFFF)}]]
+        mwr -force 0xA0000270 [format "0x%08x" [expr {wide($wt_d2) & wide(0xFFFFFFFF)}]]
+        mwr -force 0xA0000274 [format "0x%08x" [expr {wide($wt_d3) & wide(0xFFFFFFFF)}]]
+        mwr -force 0xA0000278 [format "0x%08x" [expr {wide($wt_slot) & wide(0xFFFFFFFF)}]]
+        incr wt_n
+    }
+    close $wt_fh
+    set wt_words [expr {[file size $tf_strm] / 16}]
+    mwr -force 0xA0000264 [format "0x%08x" $wt_words]
+    set wt_stored [expr {([rd 0xA000027C] - $wt_before) & 0xFFFF}]
+    set wt_act [rd 0xA0000264]
+    if {$wt_n != 128 || $wt_stored != $wt_n || $wt_act != $wt_words} {
+        disconnect
+        error [format "Runtime weight table load failed: n=%d stored=%d words=%d/%d" $wt_n $wt_stored $wt_act $wt_words]
+    }
+    puts [format "RUNTIME_WEIGHTS_READY records=%d tf_words=%d" $wt_stored $wt_act]
+}
+
 set st [rd 0xA0000004]
 set flt [rd 0xA000003C]
 puts [format "STAGE_READY status=0x%08x fault=0x%08x" $st $flt]

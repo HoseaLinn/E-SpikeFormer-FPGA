@@ -197,6 +197,7 @@ module v5_conv_stem16_tap4_snn_core #(
     input  logic [15:0] cfg_out_row_start,
     input  logic [15:0] cfg_out_row_count,
     input  logic start,
+    input  logic hold,          // Pause between two positions
     output logic busy,
     output logic done,
 
@@ -839,7 +840,7 @@ module v5_conv_stem16_tap4_snn_core #(
                     state <= S_POSITION_START;
                 end
 
-                S_POSITION_START: begin
+                S_POSITION_START: if (!hold) begin
                     datapath_position_start_q <= 1'b1;
                     issue_group_q <= '0;
                     // The state already dedicates this clock to position

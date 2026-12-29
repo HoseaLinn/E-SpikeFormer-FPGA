@@ -2,7 +2,7 @@
 
 # e-spikeformer-fpga
 
-**A `300.000 MHz` E-SpikeFormer FPGA accelerator (`W10A3`, `5.08M (5.078M)` params) on Xilinx ZCU102 — `74.04%` ImageNet-1K Top-1 at `408.34 FPS` (`1,561.12 GOPS`), `153.76 GOPS/W`, and `1.08 GOPS/DSP`.**
+**A `300.000 MHz` E-SpikeFormer FPGA accelerator (`W10A3`, `5.08M (5.078M)` params) on Xilinx ZCU102 — `74.04%` ImageNet-1K Top-1 at `450.66 FPS` (`1,722.93 GOPS`), `151.94 GOPS/W`, and `1.20 GOPS/DSP`.**
 
 English · [中文](README.zh.md)
 
@@ -16,12 +16,12 @@ English · [中文](README.zh.md)
 
 | Metric | Value |
 |---|---|
-| **Board & Clock** | Xilinx ZCU102 (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** (`WNS = +0.004 ns`, `WHS = +0.010 ns`, `WPWS = +0.167 ns`, `severe_drc = 0`) |
-| **Resources** | **`1,442` DSP** · **`168,790` LUT** · **`232,251` FF** · **`660.5` BRAM** (`519 RAMB36 + 283 RAMB18`) · **`33,409` CLB** |
+| **Board & Clock** | Xilinx ZCU102 (`xczu9eg-ffvb1156-2-e`), **`300.000 MHz`** (`WNS = +0.010 ns`, `WHS = +0.010 ns`, `WPWS = +0.167 ns`, `severe_drc = 0`) |
+| **Resources** | **`1,441` DSP** · **`172,924` LUT** · **`237,062` FF** · **`709` BRAM** (`543 RAMB36 + 332 RAMB18`) · **`33,568` CLB** |
 | **ImageNet-1K (50k)** | **`74.04%` Top-1** (`37,020 / 50,000`, 12 passes Golden SHA-256 all PASS) |
-| **Throughput** | **`408.34 FPS`** · **`1,561.12 GOPS`** · **`1.08 GOPS/DSP`** |
-| **Thermal-Equilibrium Power** | **PL `10.15 W`** (`62.0 °C` PL junction) · **PS `2.15 W`** |
-| **Energy Efficiency** | **`153.76 GOPS/W`** · **`24.86 mJ/img`** |
+| **Throughput & Latency** | **`450.66 FPS`** · **`1,722.93 GOPS`** · **`1.20 GOPS/DSP`** · First-image **`4.89 ms`** |
+| **Thermal-Equilibrium Power** | **PL `11.34 W`** (`64.3 °C` PL junction) · **PS `2.18 W`** |
+| **Energy Efficiency** | **`151.94 GOPS/W`** · **`25.16 mJ/img`** |
 
 ---
 
@@ -37,18 +37,18 @@ English · [中文](README.zh.md)
 
 ## Dataset Setup
 
-All weights (`weights/`, including `weights/tf_stream.bin`), 50,000 labels, and pre-built hardware deliverables (`bitstream/spikformer_zcu102_300mhz.bit`, `.xsa`, `.hwh`, `BOOT.BIN`, and LFS-tracked `_post_route.dcp`) are included in the repository.
+All runtime-loadable weights (`weights/`, including `bpc.bin`, `tf_stream.bin`, and `conv_table.bin`), 50,000 labels, and pre-built hardware deliverables (`bitstream/spikformer_zcu102_300mhz.bit`, `.xsa`, `.hwh`, `BOOT.BIN`, and LFS-tracked `_post_route.dcp`) are included in the repository.
 
 ```bash
 git clone https://github.com/HoseaLinn/E-SpikeFormer-FPGA.git
 cd E-SpikeFormer-FPGA
-# Optional: download the 177 MiB signed Vivado post-route checkpoint (.dcp)
+# Optional: download the 181 MiB signed Vivado post-route checkpoint (.dcp)
 git lfs pull
 ```
 
 ### 1. Zero-Dataset Smoke Test (10 Built-In Images)
 
-Verify JTAG, DDR4, 1GbE, and hardware inference immediately without downloading ImageNet:
+Verify JTAG, DDR4, runtime weight loading, 1GbE, and hardware inference immediately without downloading ImageNet:
 
 ```bash
 python run_eth.py --images 10 --skip-power
@@ -96,6 +96,7 @@ python run_eth.py --images 5000 --skip-power   # Quick subset check
   sudo ip addr add 192.168.102.1/24 dev <eth_iface> && sudo ip link set <eth_iface> up
   python3 run_eth.py --pc-ip 192.168.102.1 --board-ip 192.168.102.10
   ```
+* **Runtime Weight Hot-Swap (No Resynthesis)**: Pack any W10A3 checkpoint via `python scripts/dataset/pack_weights.py <raw_w10_dir> <out_dir>` and load while idle via `xsct scripts/zcu102/round_flow/board/load_weights.tcl <out_dir> --clear-completed`.
 * **Single-Bitstream 8-Mode Ablation**: Run all 8 scheduling × convolution modes (`P_WD`, `P_WS`, `P_DD`, `P_DS`, `S_WD`, `S_WS`, `S_DD`, `S_DS`) on the same signed bitstream via `python scripts/zcu102/round_flow/board/run_8mode_ablation_board.py --exp full8 --program` (or `--exp smoke8 --program`).
 
 ### Mode 2: SD Card (`run_sd.py`)
@@ -119,7 +120,7 @@ python sim/run_verilator.py --mode P_WD --images 5 --asserts --jobs 8
 python -B scripts/zcu102/round_flow/run_vivado_fullchain_xsim.py --images 10 --asserts
 
 # Full Vivado 2025.1 synthesis, place-and-route & 300 MHz bitstream rebuild
-python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag zcu102_300mhz --build-id 0x26122721 --build-only
+python -B scripts/zcu102/round_flow/run_round_fast_e2e.py --round-tag zcu102_300mhz --build-id 0x26122811 --build-only
 ```
 
 ---

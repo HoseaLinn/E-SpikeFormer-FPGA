@@ -50,6 +50,7 @@ SD_PAYLOAD_MAP = [
     ("tf_bias.bin", "TF_B.BIN"),
     ("bpc.bin", "BPC.BIN"),
     ("tf_stream.bin", "TF_STRM.BIN"),
+    ("conv_table.bin", "CONV_TBL.BIN"),
 ]
 
 

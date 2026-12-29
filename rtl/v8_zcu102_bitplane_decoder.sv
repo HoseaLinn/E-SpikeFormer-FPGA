@@ -3,6 +3,8 @@
 // Header, literal capture and XOR reconstruction are separate stages.
 // Literal capture and reconstruction stay registered; next-header parsing
 // overlaps emission. With available words, records start every two clocks.
+// A restore record (12'hB3C) may precede a weight record (12'hB2C). Its two low planes give, per lane,
+// the signed multiple of 1024 that the 10-bit weight has lost. It is not counted as a weight record.
 module v8_zcu102_bitplane_decoder #(
     parameter integer RECORD_COUNT_W=12, OUTPUT_COPIES=0
 )(
@@ -12,6 +14,7 @@ module v8_zcu102_bitplane_decoder #(
     input logic [63:0] s_data,input logic s_last,
     output logic m_valid,input logic m_ready,
     output logic [319:0] m_record,output logic m_last,
+    output logic m_restore,
     output wire [((OUTPUT_COPIES>0)?OUTPUT_COPIES:1)*320-1:0] m_record_copies,
     output wire busy,fault,output logic done,
     output logic [31:0] input_beats,output_records
@@ -26,7 +29,7 @@ module v8_zcu102_bitplane_decoder #(
     function automatic logic word_header_legal(input logic [31:0] word);
         logic legal;
         begin
-            legal=(word[31:20]==12'hb2c);
+            legal=(word[31:25]==7'h59)&&(word[23:20]==4'hc);
             for(integer b=0;b<10;b++)
                 if(word[b*2+:2]==2'b11)legal=1'b0;
             word_header_legal=legal;
@@ -35,6 +38,7 @@ module v8_zcu102_bitplane_decoder #(
     logic [3:0] wr_q,rd_q,literal_addr[0:9],literal_count;
     logic [4:0] count_q;
     logic [19:0] codes_q;
+    logic restore_q; // the record in flight is a restore record
     logic [319:0] xor_planes_q,decoded_record;
     logic [RECORD_COUNT_W-1:0] remaining_q;
     wire [31:0] head_word=ring[rd_q];
@@ -43,8 +47,8 @@ module v8_zcu102_bitplane_decoder #(
     wire output_fire=m_valid&&m_ready;
     wire literal_fire=active_q&&!fault_q&&state_q==LITERALS&&count_q>={1'b0,literal_count};
     wire final_shape_ok=input_last_q&&(count_q==0||(count_q==1&&ring_is_zero[rd_q]));
-    wire emit_fire=active_q&&!fault_q&&state_q==EMIT&&(!m_valid||m_ready)&&(remaining_q!=1||final_shape_ok);
-    wire header_window=(state_q==HEADER)||(emit_fire&&remaining_q>1);
+    wire emit_fire=active_q&&!fault_q&&state_q==EMIT&&(!m_valid||m_ready)&&(restore_q||remaining_q!=1||final_shape_ok);
+    wire header_window=(state_q==HEADER)||(emit_fire&&(restore_q||remaining_q>1));
     wire header_fire=active_q&&!fault_q&&header_window&&count_q!=0&&header_ok;
     wire [3:0] consume_words=header_fire?4'd1:literal_fire?literal_count:4'd0;
     assign busy=active_q||m_valid;
@@ -114,7 +118,7 @@ module v8_zcu102_bitplane_decoder #(
             // xor_planes_q and m_record are pure payload, gated by m_valid, and are
             // no longer reset. m_record and the g_record_replica copies remain in
             // lockstep because neither side is cleared any more.
-            codes_q<=0;literal_count<=0;
+            codes_q<=0;literal_count<=0;restore_q<=0;m_restore<=0;
             m_valid<=0;m_last<=0;input_beats<=0;output_records<=0;
         end else if(start)begin
             state_q<=HEADER;active_q<=1;input_last_q<=0;fault_q<=busy||record_count==0;
@@ -139,6 +143,7 @@ module v8_zcu102_bitplane_decoder #(
                     if(head_word[b*2+:2]==2)literals=literals+1;
                 end
                 codes_q<=head_word[19:0];literal_count<=4'(literals);state_q<=LITERALS;
+                restore_q<=head_word[24];
             end
             if(literal_fire)begin
                 for(integer b=0;b<10;b++)begin
@@ -151,19 +156,20 @@ module v8_zcu102_bitplane_decoder #(
                 state_q<=EMIT;
             end
             if(emit_fire)begin
-                m_valid<=1;m_last<=remaining_q==1;
-                remaining_q<=remaining_q-1'b1;state_q<=remaining_q==1?WAIT_OUTPUT:(header_fire?LITERALS:HEADER);
+                m_valid<=1;m_last<=!restore_q&&remaining_q==1;m_restore<=restore_q;
+                remaining_q<=remaining_q-RECORD_COUNT_W'(!restore_q);
+                state_q<=(!restore_q&&remaining_q==1)?WAIT_OUTPUT:(header_fire?LITERALS:HEADER);
             end
             if(active_q&&!fault_q)begin
                 if(state_q==HEADER&&((count_q!=0&&!header_ok)||(count_q==0&&input_last_q)))fault_q<=1;
                 if(state_q==LITERALS&&input_last_q&&count_q<{1'b0,literal_count})fault_q<=1;
-                if(state_q==EMIT&&remaining_q==1&&input_last_q&&!final_shape_ok)fault_q<=1;
+                if(state_q==EMIT&&!restore_q&&remaining_q==1&&input_last_q&&!final_shape_ok)fault_q<=1;
             end
         end
     end
 `ifdef V5_SIM_ASSERTS
     assert property(@(posedge clk)disable iff(!rst_n||clear||start)
-        m_valid&&!m_ready |=> m_valid&&$stable({m_record,m_last}))else $fatal(1,"ZCU_BPC_STALL");
+        m_valid&&!m_ready |=> m_valid&&$stable({m_record,m_last,m_restore}))else $fatal(1,"ZCU_BPC_STALL");
     always_ff @(posedge clk)if(rst_n&&!clear&&!start)begin
         if(count_q>16||consume_words>count_q)$fatal(1,"ZCU_BPC_RING_BOUNDS");
         if(count_q!=0)begin

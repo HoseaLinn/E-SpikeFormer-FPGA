@@ -400,7 +400,6 @@ module v5_p24_conv_q6_identity_store_signed12 #(
                               phase_raw_lease_active;
     assign phase_raw_wr_ready = rst_n && !wr_ready_clear_c &&
         phase_raw_active &&
-        !phase_raw_wr_cmd_valid_q &&
         !wr_cmd_valid_q &&
         (phase_raw_wr_addr < MAX_RECORDS);
     assign phase_raw_wr_fire = phase_raw_wr_valid &&

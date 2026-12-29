@@ -154,6 +154,11 @@ module v5_p24_production_pipeline #(
     input  logic [31:0] stream_write_seq = 32'd0,
     input  tri1 [5:0] winograd_layer_enable,
     input  tri0 [3:0] wino_abl_ctrl,    // [2:0] convolution ablation, [3] reserved
+    // Everything that depends on the weights is loaded at run time.
+    input  tri0 weight_table_we,        // Conv compressed-weight table, one 128-bit record
+    input  tri0 [9:0] weight_table_addr,
+    input  tri0 [127:0] weight_table_data,
+    input  tri0 [19:0] tf_stream_words, // 128-bit words of tf_stream.bin
     input  tri1 tf_support_full_positions,
     input  logic [15:0] campaign_image_count,
     input  logic [63:0] image_stride,
@@ -2880,6 +2885,7 @@ module v5_p24_production_pipeline #(
     ) u_conv_weight_service (
         .clk(clk), .rst_n(rst_n), .clear(internal_clear),
         .winograd_layer_enable(winograd_layer_enable[4:0]),
+        .table_we(weight_table_we), .table_addr(weight_table_addr), .table_data(weight_table_data),
         .weight_payload_base(CONV_WEIGHT_BASE_ADDR),
         .bias_payload_base(CONV_BIAS_BASE_ADDR),
         .tile_request_valid(conv_service_request_valid),
@@ -2918,6 +2924,7 @@ module v5_p24_production_pipeline #(
     );
 
     v5_p24_dual_core_fullchain #(
+        .EARLY_STEM(ENABLE_INTER_IMAGE_PIPELINE),
         .ENABLE_R9_DSP_PAIR(ENABLE_R9_DSP_PAIR),
                 .ENABLE_R8_ZERO_HOLD(ENABLE_R8_ZERO_HOLD),
         .ENABLE_R7_COARSE_CLOCK_GATING(ENABLE_R7_COARSE_CLOCK_GATING),
@@ -3281,7 +3288,7 @@ module v5_p24_production_pipeline #(
     endgenerate
 
     v13_tf_stream_port u_tf_stream_port (
-        .clk(clk), .rst_n(rst_n), .restart(start_fire),
+        .clk(clk), .rst_n(rst_n), .restart(start_fire), .words(tf_stream_words),
         .m_valid(tf_stream_valid), .m_ready(tf_stream_ready), .m_data(tf_stream_data),
         .flushing(tf_stream_flush), .fault(tf_stream_fault),
         .m_axi_araddr(m_axi_tf_araddr), .m_axi_arlen(m_axi_tf_arlen), .m_axi_arsize(m_axi_tf_arsize),

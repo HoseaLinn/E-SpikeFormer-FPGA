@@ -87,8 +87,8 @@ MODEL_PAYLOADS: list[tuple[str, int, int]] = [
     ("conv_bias.bin", 0x201FC000, 7424),
     ("tf_weight.bin", 0x20200000, 6168960),
     ("tf_bias.bin", 0x20800000, 83616),
-    ("bpc.bin", 0x24000000, 13642056),
-    ("tf_stream.bin", 0x25000000, 4246128),
+    ("bpc.bin", 0x24000000, 0),
+    ("tf_stream.bin", 0x25000000, 0),
 ]
 
 DEFAULT_DATASET_ROOTS: list[Path] = []
@@ -909,12 +909,15 @@ class SpikformerEthClient:
             if not fpath.is_file():
                 raise FileNotFoundError(f"Missing model payload file: {fpath}")
             raw = fpath.read_bytes()
-            if len(raw) != exp_size:
-                raise RuntimeError(f"Model payload size mismatch for {fpath}: {len(raw)} != {exp_size}")
+            sz = len(raw)
+            if exp_size > 0 and sz != exp_size:
+                raise RuntimeError(f"Model payload size mismatch for {fpath}: {sz} != {exp_size}")
+            if sz < 16 or (sz % 8) != 0:
+                raise RuntimeError(f"Invalid model payload size for {fpath}: {sz}")
 
             # 3-point 16-byte probe over Ethernet (< 0.5 ms) to reuse warm DDR instantly
-            mid = ((exp_size // 2) // 64) * 64
-            tail = exp_size - 16
+            mid = ((sz // 2) // 64) * 64
+            tail = sz - 16
             warm = (
                 self.read_ddr_bytes(ddr_addr, 16) == raw[:16]
                 and self.read_ddr_bytes(ddr_addr + mid, 16) == raw[mid : mid + 16]

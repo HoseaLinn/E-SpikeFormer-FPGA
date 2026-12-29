@@ -33,6 +33,7 @@ module v5_p24_dual_core_fullchain #(
     parameter integer CONV_RESULT_JOIN_INPUT_FIFO_DEPTH = 2,
     parameter integer ENABLE_PHASE_MORPH_STEM = 0,
     parameter integer ENABLE_RSHR_RECEPTIVE_FIELD_CONTRACTION = 0,
+    parameter integer EARLY_STEM = 1,
     parameter integer ENABLE_STEM_STAGE1_ROW_STREAMING = 0,
     parameter integer STEM_TAPS_PER_CYCLE = 1,
     parameter integer STEM_NATIVE_INPUT_DSP = 0,
@@ -1299,6 +1300,7 @@ module v5_p24_dual_core_fullchain #(
             ENABLE_RSHR_RECEPTIVE_FIELD_CONTRACTION),
         .ENABLE_STEM_STAGE1_ROW_STREAMING(
             ENABLE_STEM_STAGE1_ROW_STREAMING),
+        .EARLY_STEM(EARLY_STEM),
         .STEM_TAPS_PER_CYCLE(STEM_TAPS_PER_CYCLE),
         .STEM_NATIVE_INPUT_DSP(STEM_NATIVE_INPUT_DSP),
         .ENABLE_ACTIVATION_ZERO_GROUP_SKIP(

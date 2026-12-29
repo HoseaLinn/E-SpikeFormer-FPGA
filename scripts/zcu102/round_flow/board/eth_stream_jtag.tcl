@@ -296,6 +296,38 @@ proc run_boot_eth {argv} {
     while {([rd_u32 0xA0000004] & 1) == 0 && $g < 100000} { incr g }
     emit "SPK_EVENT phase=PL_VERIFIED version=[hex32 $ver] build=[hex32 $bld] pl0=[hex32 $pl0] iopll=[hex32 $iopll] stream_magic=[hex32 $smag]"
 
+
+    # Auto-load runtime Conv weight address table & TF stream length if supported (REG_WEIGHT_MAGIC 0x260 == 0x57545231)
+    if {[rd_u32 0xA0000260] == wide(0x57545231)} {
+        set conv_tbl "$repo_root/weights/conv_table.bin"
+        set tf_strm  "$repo_root/weights/tf_stream.bin"
+        if {![file isfile $conv_tbl] || ![file isfile $tf_strm]} {
+            error "MISSING_RUNTIME_WEIGHT_TABLES:$conv_tbl"
+        }
+        set wt_before [rd_u32 0xA000027C]
+        set wt_fh [open $conv_tbl rb]
+        fconfigure $wt_fh -translation binary
+        set wt_n 0
+        while {[string length [set wt_rec [read $wt_fh 20]]] == 20} {
+            binary scan $wt_rec iuiuiuiuiu wt_slot wt_d0 wt_d1 wt_d2 wt_d3
+            mwr -force 0xA0000268 [hex32 $wt_d0]
+            mwr -force 0xA000026C [hex32 $wt_d1]
+            mwr -force 0xA0000270 [hex32 $wt_d2]
+            mwr -force 0xA0000274 [hex32 $wt_d3]
+            mwr -force 0xA0000278 [hex32 $wt_slot]
+            incr wt_n
+        }
+        close $wt_fh
+        set wt_words [expr {[file size $tf_strm] / 16}]
+        mwr -force 0xA0000264 [hex32 $wt_words]
+        set wt_stored [expr {([rd_u32 0xA000027C] - $wt_before) & 0xFFFF}]
+        set wt_act [rd_u32 0xA0000264]
+        if {$wt_n != 128 || $wt_stored != $wt_n || $wt_act != $wt_words} {
+            error "RUNTIME_WEIGHT_TABLE_FAILED:n=$wt_n,stored=$wt_stored,words=$wt_act/$wt_words"
+        }
+        emit "SPK_EVENT phase=RUNTIME_WEIGHTS_LOADED records=$wt_stored tf_words=$wt_act"
+    }
+
     # Clear summary & write Ethernet override mailbox at 0x0EFF0000
     spk_reset_a53_0
     targets -set -nocase -filter {name =~ "PSU*"}

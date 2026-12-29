@@ -154,6 +154,7 @@ module v5_p24_transformer_weighted_layer #(
     input  logic [POS_W-1:0] external_activation_rsp_position,
     input  logic [GROUP_ADDR_W-1:0] external_activation_rsp_group,
     input  logic [LANES*3-1:0] external_activation_rsp_spike,
+    input  logic [LANES*3-1:0] external_activation_rsp_spike_odd,
     input  logic [LANES-1:0] external_activation_rsp_lane_valid,
     input  logic [PE_COUNT*2*3-1:0] external_activation_rsp_dw_spike,
     input  logic [PE_COUNT*LANES-1:0]
@@ -377,11 +378,13 @@ module v5_p24_transformer_weighted_layer #(
     logic [127:0] endpoint_stage_bias_data;
     logic  endpoint_stage_bias_last;
     logic  endpoint_stage_done;
+    logic  endpoint_stage_discard, endpoint_stage_begin_depthwise;
+    logic [9:0] endpoint_stage_begin_output_base;
     wire  private_stage_done;
     logic  endpoint_stage_active;
     wire  private_stage_active;
     logic  endpoint_staged_ready;
-    wire  private_staged_ready;
+    wire  private_staged_ready, private_stage_full;
     logic  endpoint_activate_valid;
     logic  endpoint_activate_unowned_valid;
     logic  endpoint_activate_ready;
@@ -1057,10 +1060,10 @@ module v5_p24_transformer_weighted_layer #(
         assign tf_priv_clear_busy = tf_priv_pending_clear_ctrl_q;
         wire tf_priv_active_c = !rst_n || clear || clear_fire || private_clear_q ||
             tf_priv_pending_clear_q || start_fire ||
-            (private_mode_q && (layer_busy || endpoint_stage_begin_valid || endpoint_stage_weight_valid ||
+            (private_mode_q && (layer_busy || (endpoint_stage_begin_valid && !private_stage_full) || endpoint_stage_weight_valid ||
                                 endpoint_stage_bias_valid || endpoint_activate_valid ||
                                 endpoint_activate_unowned_valid || endpoint_start_valid ||
-                                endpoint_group_mask_valid || private_stage_active ||
+                                endpoint_group_mask_valid || private_stage_active || endpoint_stage_discard ||
                                 private_copy_active || private_busy || private_done ||
                                 private_result_valid || private_fault));
         always_ff @(posedge clk) begin
@@ -1115,8 +1118,6 @@ module v5_p24_transformer_weighted_layer #(
         end
 `endif
         assign private_stage_begin_ready = private_stage_begin_ready_raw && tf_priv_awake && !tf_priv_pending_clear_q;
-        wire [OUTPUT_TILE_W-1:0] stage_tile_idx_c =
-            OUTPUT_TILE_W'((endpoint_stage_begin_tile_tag - tile_tag_base_q)) + output_tile_base_q;
         v8_tf_private_linear_endpoint #(
             .ENABLE_R7_COARSE_CLOCK_GATING(ENABLE_R7_COARSE_CLOCK_GATING),
             .ENABLE_R8_TF_ZERO_ISOLATION(ENABLE_R8_TF_ZERO_ISOLATION),
@@ -1134,8 +1135,9 @@ module v5_p24_transformer_weighted_layer #(
             .stage_begin_group_count(endpoint_stage_begin_group_count),
             .stage_begin_output_count(endpoint_stage_begin_output_count),
             .stage_begin_tile_tag(endpoint_stage_begin_tile_tag),
-            .stage_begin_depthwise(depthwise_q),
-            .stage_begin_output_base(tile_to_output_base(stage_tile_idx_c)),
+            .stage_begin_depthwise(endpoint_stage_begin_depthwise),   // from the stream: the tile may belong to the next layer
+            .stage_begin_output_base(endpoint_stage_begin_output_base),
+            .stage_discard(private_mode_q && endpoint_stage_discard && tf_priv_awake),
             .stage_weight_valid(private_mode_q && endpoint_stage_weight_valid),
             .stage_weight_ready(private_stage_weight_ready),
             .stage_weight_data(endpoint_stage_weight_data),
@@ -1146,7 +1148,7 @@ module v5_p24_transformer_weighted_layer #(
             .stage_bias_last(endpoint_stage_bias_last),
             .stage_done(private_stage_done),
             .stage_active(private_stage_active),
-            .staged_ready(private_staged_ready),
+            .staged_ready(private_staged_ready), .stage_full(private_stage_full),
             .activate_valid(private_mode_q && endpoint_activate_valid),
             .use_unowned_activate_block(1'b1),
             .activate_block_start(private_mode_q && endpoint_activate_unowned_valid),
@@ -1199,7 +1201,7 @@ module v5_p24_transformer_weighted_layer #(
         assign private_stage_bias_ready = '0;
         assign private_stage_done = '0;
         assign private_stage_active = '0;
-        assign private_staged_ready = '0;
+        assign private_staged_ready = '0; assign private_stage_full = 1'b0;
         assign private_activate_ready = '0;
         assign private_copy_active = '0;
         assign private_copy_done = '0;
@@ -1602,6 +1604,7 @@ module v5_p24_transformer_weighted_layer #(
         .external_activation_rsp_position(external_activation_rsp_position),
         .external_activation_rsp_group(external_activation_rsp_group),
         .external_activation_rsp_spike(external_activation_rsp_spike),
+        .external_activation_rsp_spike_odd(external_activation_rsp_spike_odd),
         .external_activation_rsp_lane_valid(
             external_activation_rsp_lane_valid),
         .external_activation_rsp_dw_spike(
@@ -1752,9 +1755,13 @@ module v5_p24_transformer_weighted_layer #(
                 .stage_bias_ready(endpoint_stage_bias_ready),
                 .stage_bias_data(endpoint_stage_bias_data),
                 .stage_bias_last(endpoint_stage_bias_last),
+                .lookahead_enable(private_mode_q && !clear_cancel_busy_q),
+                .stage_begin_output_base(endpoint_stage_begin_output_base),
+                .stage_begin_depthwise(endpoint_stage_begin_depthwise),
+                .stage_discard(endpoint_stage_discard),
                 .stage_done(endpoint_stage_done),
-                .stage_active(endpoint_stage_active),
-                .staged_ready(endpoint_staged_ready),
+                .stage_active_raw(endpoint_stage_active),
+                .staged_ready_raw(endpoint_staged_ready),
                 .stage_protocol_fault(endpoint_fault),
                 .activate_valid(endpoint_activate_valid),
                 .activate_unowned_valid(endpoint_activate_unowned_valid),

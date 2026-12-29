@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Single-command Verilator 300.000 MHz fullchain simulation & bit-exact golden Q6 logit verifier
-for the 300.000 MHz E-SpikeFormer RTL (BUILD_ID=0x26122721) across all 8 runtime ablation modes.
+for the 300.000 MHz E-SpikeFormer RTL (BUILD_ID=0x26122811) across all 8 runtime ablation modes.
 """
 
 from __future__ import annotations
@@ -146,7 +146,7 @@ def parse_kv(line: str) -> dict[str, int | str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Run Verilator 300.000 MHz fullchain simulation (BUILD_ID=0x26122721).")
+    ap = argparse.ArgumentParser(description="Run Verilator 300.000 MHz fullchain simulation (BUILD_ID=0x26122811).")
     ap.add_argument("--mode", choices=tuple(ABLATION_MODES), default="P_WD", help="Runtime ablation configuration (default: P_WD)")
     ap.add_argument("--delayed-ce", action="store_true", help="Exercise BUFGCE clock-enable domains with delayed sampling")
     ap.add_argument("--tile-test", action="store_true", help="Check signed packed Winograd tiles against independent scalar MACs")
@@ -204,7 +204,7 @@ verilator --binary --timing --assert -DV5_SIM_ASSERTS -Wno-fatal -j {args.jobs} 
     is_serial = schedule == "serial"
 
     build_key = ("serial" if is_serial else "pipelined") + ("_assert" if args.asserts else "") + ("_ce" if args.delayed_ce else "")
-    out_dir = REPO_ROOT / "local_sim_out" / f"v15_{build_key}"
+    out_dir = REPO_ROOT / "local_sim_out" / f"sim_{build_key}"
     out_dir.mkdir(parents=True, exist_ok=True)
     wsl_work = f"$HOME/.cache/e_spikeformer_v15_{build_key}"
 
@@ -288,7 +288,7 @@ ulimit -c 0
     +V5_TIMEOUT_CYCLES={timeout_cycles} \\
     +V8_PROGRESS_INTERVAL=1000000
 """
-    print(f"[RUN]     Simulating 0x26122721 mode={mode_tag} (mask={wino_mask}, ctrl={abl_ctrl}), N={args.images} images @ 300 MHz...", flush=True)
+    print(f"[RUN]     Simulating 0x26122811 mode={mode_tag} (mask={wino_mask}, ctrl={abl_ctrl}), N={args.images} images @ 300 MHz...", flush=True)
     sim_out, t_sim = run_shell(run_script, run_log)
     print(f"          Simulation finished in {t_sim:.1f}s", flush=True)
 
@@ -352,7 +352,7 @@ def verify(sim_out: str, args: argparse.Namespace, mode_tag: str, is_serial: boo
 
     summary = {
         "version": "zcu102_300mhz",
-        "build_id": "0x26122721",
+        "build_id": "0x26122811",
         "mode": mode_tag,
         "wino_mask": wino_mask,
         "wino_abl_ctrl": abl_ctrl,

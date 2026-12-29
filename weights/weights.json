@@ -1,0 +1,63 @@
+{
+ "tf_stream_words": 265383,
+ "bpc_bytes": 1908984,
+ "winograd_mask": 31,
+ "layers": {
+  "op4": {
+   "max_abs_U": 990,
+   "restored_weights": 19,
+   "restored_rows": 15,
+   "winograd": true,
+   "reason": null
+  },
+  "op5": {
+   "max_abs_U": 550,
+   "restored_weights": 1,
+   "restored_rows": 1,
+   "winograd": true,
+   "reason": null
+  },
+  "op10": {
+   "max_abs_U": 619,
+   "restored_weights": 4,
+   "restored_rows": 4,
+   "winograd": true,
+   "reason": null
+  },
+  "op11": {
+   "max_abs_U": 204,
+   "restored_weights": 0,
+   "restored_rows": 0,
+   "winograd": true,
+   "reason": null
+  },
+  "op15": {
+   "max_abs_U": 709,
+   "restored_weights": 7,
+   "restored_rows": 5,
+   "winograd": true,
+   "reason": null
+  },
+  "op16": {
+   "max_abs_U": 392,
+   "restored_weights": 0,
+   "restored_rows": 0,
+   "winograd": true,
+   "reason": null
+  },
+  "op20": {
+   "max_abs_U": 1212,
+   "restored_weights": 66,
+   "restored_rows": 41,
+   "winograd": true,
+   "reason": null
+  },
+  "op21": {
+   "max_abs_U": 1270,
+   "restored_weights": 59,
+   "restored_rows": 18,
+   "winograd": true,
+   "reason": null
+  }
+ }
+}

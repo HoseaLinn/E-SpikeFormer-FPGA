@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Controlled 300.000 MHz single-bitstream 8-mode ZCU102 board ablation runner.
 All 8 configurations execute on ONE signed 300.000 MHz bitstream
-(bitstream/spikformer_zcu102_300mhz.bit, BUILD_ID=0x26122721, WNS=+0.004ns, WHS=+0.010ns,
-DRC=0, 1,442 DSPs, HP0+HP1) in ONE continuous thermal session with zero FPGA reprogramming mid-session:
+(bitstream/spikformer_zcu102_300mhz.bit, BUILD_ID=0x26122811, WNS=+0.010ns, WHS=+0.010ns,
+DRC=0, 1,441 DSPs, HP0+HP1) in ONE continuous thermal session with zero FPGA reprogramming mid-session:
   Row 1: Direct, 1 position   -> S_DS (cnt=1,  mask=0,  ctrl=0), P_DS (cnt=24, mask=0,  ctrl=0)
   Row 2: Direct, 2 positions  -> S_DD (cnt=1,  mask=0,  ctrl=4), P_DD (cnt=24, mask=0,  ctrl=4)
   Row 3: Winograd, 1 tile     -> S_WS (cnt=1,  mask=31, ctrl=1), P_WS (cnt=24, mask=31, ctrl=1)
@@ -36,7 +36,7 @@ LEG_TCL = FW_DIR / "run_ablation_leg.tcl"
 STAGE_TCL = BOARD_DIR / "program_and_stage.tcl"
 SAMPLE80 = REPO / "weights/campaign64_plus16.bin"
 DEFAULT_BIT = REPO / "bitstream/spikformer_zcu102_300mhz.bit"
-BUILD_ID = "0x26122721"
+BUILD_ID = "0x26122811"
 
 
 def find_xsct() -> str:
@@ -70,7 +70,7 @@ CONFIGS = {
     "S_WS": dict(label="Serial Winograd 1-tile",    schedule="serial",    conv="Winograd, 1 tile",    mode=1, batch_cnt=1,  f23_mask=31, abl_ctrl=1, full_param=12,  smoke_param=6),
     "P_WS": dict(label="Pipelined Winograd 1-tile", schedule="pipelined", conv="Winograd, 1 tile",    mode=0, batch_cnt=32, f23_mask=31, abl_ctrl=1, full_param=112, smoke_param=24),
     "S_WD": dict(label="Serial Winograd 2-tiles",   schedule="serial",    conv="Winograd, 2 tiles",   mode=1, batch_cnt=1,  f23_mask=31, abl_ctrl=0, full_param=12,  smoke_param=6),
-    "P_WD": dict(label="Pipelined Winograd 2-tiles",schedule="pipelined", conv="Winograd, 2 tiles",   mode=0, batch_cnt=32, f23_mask=31, abl_ctrl=0, full_param=152, smoke_param=32),
+    "P_WD": dict(label="Pipelined Winograd 2-tiles",schedule="pipelined", conv="Winograd, 2 tiles",   mode=0, batch_cnt=32, f23_mask=31, abl_ctrl=0, full_param=168, smoke_param=36),
 }
 
 # Thermally smooth counterbalanced order: groups P_* and S_* so adjacent Conv contrasts share similar die temp
@@ -505,7 +505,7 @@ def main() -> int:
         "timestamp_utc": datetime.datetime.utcnow().isoformat() + "Z",
         "core_mhz": 300.0,
         "build_id": BUILD_ID,
-        "dsp_count": 1442,
+        "dsp_count": 1441,
         "bitstream": str(bit_path),
         "bitstream_sha256": bit_sha,
         "elf": str(ELF_PATH),

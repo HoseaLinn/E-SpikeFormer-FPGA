@@ -861,6 +861,7 @@ module v5_p24_shared_replay_compute_fabric #(
     logic wb_replay_rsp_ready;
     // The only 7680-bit active weight row is internal to this fabric.
     logic [PE_COUNT*LANES*BW_W-1:0] wb_replay_rsp_weight;
+    wire [PE_COUNT*LANES*2-1:0] wb_replay_rsp_restore;
     logic [PE_COUNT*BW_BIAS-1:0] wb_replay_rsp_bias;
     logic [PE_COUNT-1:0] wb_replay_rsp_pe_mask;
     logic [GROUP_ADDR_W-1:0] wb_replay_rsp_group;
@@ -2246,6 +2247,7 @@ module v5_p24_shared_replay_compute_fabric #(
         .replay_rsp_valid(wb_replay_rsp_valid),
         .replay_rsp_ready(wb_replay_rsp_ready),
         .replay_rsp_weight(wb_replay_rsp_weight),
+        .replay_rsp_restore(wb_replay_rsp_restore),
         .replay_rsp_bias(wb_replay_rsp_bias),
         .replay_rsp_pe_mask(wb_replay_rsp_pe_mask),
         .replay_rsp_group(wb_replay_rsp_group),
@@ -2442,6 +2444,7 @@ module v5_p24_shared_replay_compute_fabric #(
         .weight_replay_rsp_valid(wb_replay_rsp_valid),
         .weight_replay_rsp_ready(wb_replay_rsp_ready),
         .weight_replay_rsp_weight(wb_replay_rsp_weight),
+        .weight_replay_rsp_restore(wb_replay_rsp_restore),
         .weight_replay_rsp_bias(wb_replay_rsp_bias),
         .weight_replay_rsp_pe_mask(wb_replay_rsp_pe_mask),
         .weight_replay_rsp_group(wb_replay_rsp_group),

@@ -120,7 +120,7 @@ module v5_p24_dual_context_store #(
     output logic [EPOCH_W-1:0]      read_rsp_epoch,
     output logic [7:0]              read_rsp_position,
     output logic [1:0]              read_rsp_group,
-    output logic [95:0]             read_rsp_data,
+    output logic [383:0]            read_rsp_data,   // All four 32-channel groups
 
     input  logic                    restore_req_valid,
     output logic                    restore_req_ready,
@@ -176,7 +176,7 @@ module v5_p24_dual_context_store #(
     logic [EPOCH_W-1:0] rsp_epoch_q;
     logic [7:0] rsp_position_q;
     logic [1:0] rsp_group_q;
-    logic [95:0] rsp_data_q;
+    logic [383:0] rsp_data_q;
     // A registered tail cuts downstream READY/fault from the shared BRAM
     // issue pipe.  The public head remains the original response slot, so an
     // empty or singly occupied queue retains first-response latency and II=1.
@@ -186,7 +186,7 @@ module v5_p24_dual_context_store #(
     logic [EPOCH_W-1:0] rsp_tail_epoch_q;
     logic [7:0] rsp_tail_position_q;
     logic [1:0] rsp_tail_group_q;
-    logic [95:0] rsp_tail_data_q;
+    logic [383:0] rsp_tail_data_q;
 
     logic restore_rsp_valid_q;
     logic restore_rsp_context_q;
@@ -234,7 +234,7 @@ module v5_p24_dual_context_store #(
     logic [71:0] bank_wr_payload_q;
     logic [5:0] bank_rd_en;
     logic [71:0] bank_rd_data [0:5];
-    logic [95:0] selected_group_data;
+    logic [383:0] selected_group_data;
 
     assign context_valid = valid_q;
     assign context_leased = leased_q;
@@ -413,19 +413,8 @@ module v5_p24_dual_context_store #(
             bank_rd_en[restore_req_tile] = 1'b1;
     end
 
-    always_comb begin
-        unique case (pipe_group_q)
-            2'd0: selected_group_data =
-                {bank_rd_data[1][23:0], bank_rd_data[0][71:0]};
-            2'd1: selected_group_data =
-                {bank_rd_data[2][47:0], bank_rd_data[1][71:24]};
-            2'd2: selected_group_data =
-                {bank_rd_data[3][71:0], bank_rd_data[2][71:48]};
-            2'd3: selected_group_data =
-                {bank_rd_data[5][23:0], bank_rd_data[4][71:0]};
-            default: selected_group_data = '0;
-        endcase
-    end
+    assign selected_group_data = {bank_rd_data[5][23:0], bank_rd_data[4], bank_rd_data[3], bank_rd_data[2],
+                                  bank_rd_data[1], bank_rd_data[0]};
 
     // The command acceptance edge owns write legality and payload. The RAM
     // commits that certificate one edge later; its enable sees registered
@@ -493,12 +482,12 @@ module v5_p24_dual_context_store #(
     // Partition the P4 96-bit head/tail payload CE trees into eight 12-bit
     // local slices (fanout 12 instead of 285) while keeping exact 4-state
     // cycle-by-cycle equivalence on read_rsp_data across reset/clear/fault.
-    wire [7:0] rsp_head_push_ce;
-    wire [7:0] rsp_head_shift_ce;
-    wire [7:0] rsp_tail_push_ce;
+    wire [31:0] rsp_head_push_ce;
+    wire [31:0] rsp_head_shift_ce;
+    wire [31:0] rsp_tail_push_ce;
     generate
         genvar sl;
-        for (sl = 0; sl < 8; sl = sl + 1) begin : g_rsp_payload_slice
+        for (sl = 0; sl < 32; sl = sl + 1) begin : g_rsp_payload_slice
             assign rsp_head_push_ce[sl] = rst_n && !clear && !fault_q &&
                 !fault_event && rsp_push && (!rsp_valid_q || rsp_pop);
             assign rsp_head_shift_ce[sl] = rst_n && !clear && !fault_q &&
@@ -739,7 +728,7 @@ module v5_p24_dual_context_store #(
     logic [EPOCH_W-1:0] stalled_epoch_q;
     logic [7:0] stalled_position_q;
     logic [1:0] stalled_group_q;
-    logic [95:0] stalled_data_q;
+    logic [383:0] stalled_data_q;
     logic restore_stalled_q;
     logic restore_stalled_context_q;
     logic [GENERATION_W-1:0] restore_stalled_generation_q;

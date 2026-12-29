@@ -506,7 +506,9 @@ module v5_p24_transformer_snn_core #(
     logic weighted_ext_rsp_ready;
     logic [POS_W-1:0] weighted_ext_rsp_position;
     logic [5:0] weighted_ext_rsp_group;
-    logic [95:0] weighted_ext_rsp_spike;
+    logic [95:0] weighted_ext_rsp_spike, weighted_ext_rsp_spike_odd, stage3_rsp_spike_odd;
+    logic [95:0] ppr_even, ppr_odd; logic [7:0] ppr_position; logic [1:0] ppr_group;
+    logic ppr_req_ready, ppr_rsp_valid, ppr_rd_valid; logic [7:0] ppr_rd_position;
     logic [31:0] weighted_ext_rsp_lane_valid;
 
     logic [1:0] weighted_identity_context_valid;
@@ -541,7 +543,7 @@ module v5_p24_transformer_snn_core #(
     logic p3_read_rsp_context;
     logic [7:0] p3_read_rsp_position;
     logic [1:0] p3_read_rsp_group;
-    logic [95:0] p3_read_rsp_data;
+    logic [383:0] p3_read_rsp_data;
     logic p3_restore_req_valid;
     logic p3_restore_req_ready;
     logic p3_restore_rsp_valid;
@@ -1390,6 +1392,7 @@ module v5_p24_transformer_snn_core #(
         .rsp_valid(stage3_rsp_valid), .rsp_ready(stage3_rsp_ready),
         .rsp_position(stage3_rsp_position), .rsp_group(stage3_rsp_group),
         .activation_rsp_spike(stage3_rsp_spike),
+        .activation_rsp_spike_odd(stage3_rsp_spike_odd),
         .activation_rsp_lane_valid(stage3_rsp_lane_valid),
         .activation_rsp_dw_spike(stage3_rsp_dw_spike),
         .activation_rsp_pe_lane_valid(stage3_rsp_pe_lane_valid),
@@ -1438,18 +1441,26 @@ module v5_p24_transformer_snn_core #(
         .rst_n(rst_n),
         .clear(clear || ctrl_is_idle_q ||
                ctrl_state_oh_q[B_CTRL_FAULT]),
-        .s_valid(weighted_ext_req_valid && command_p3_source_q &&
-                 (weighted_ext_req_group <= 6'd3)),
+        .s_valid(ppr_rd_valid && command_p3_source_q),
         .s_ready(p3_read_req_cut_s_ready),
         .s_payload({p3_provider_context_q,
-                    weighted_ext_req_position,
-                    weighted_ext_req_group[1:0]}),
+                    ppr_rd_position,
+                    2'd0}),
         .m_valid(p3_read_req_valid),
         .m_ready(p3_read_req_ready),
         .m_payload({p3_read_req_context,
                     p3_read_req_cut_position,
                     p3_read_req_cut_group})
     );
+
+    pingpong_pair_reader u_pair_reader (
+        .clk(clk), .rst_n(rst_n), .clear(clear || ctrl_is_idle_q || ctrl_state_oh_q[B_CTRL_FAULT]),
+        .start(command_p3_source_q && weighted_ext_cfg_valid && weighted_ext_cfg_ready),
+        .rd_valid(ppr_rd_valid), .rd_ready(p3_read_req_cut_s_ready && command_p3_source_q), .rd_position(ppr_rd_position),
+        .rs_valid(p3_read_rsp_valid && command_p3_source_q), .rs_ready(p3_read_rsp_ready), .rs_data(p3_read_rsp_data), .rs_odd(p3_read_rsp_position[0]),
+        .req_valid(weighted_ext_req_valid && command_p3_source_q), .req_ready(ppr_req_ready),
+        .rsp_valid(ppr_rsp_valid), .rsp_ready(weighted_ext_rsp_ready && command_p3_source_q),
+        .rsp_position(ppr_position), .rsp_group(ppr_group), .rsp_even(ppr_even), .rsp_odd(ppr_odd));
 
     v5_p24_dual_context_store u_p3_context_store (
         .clk(clk), .rst_n(rst_n), .clear(clear),
@@ -1540,10 +1551,8 @@ module v5_p24_transformer_snn_core #(
     assign stage3_req_position = weighted_ext_req_position;
     assign stage3_req_group = weighted_ext_req_group;
     assign weighted_ext_req_ready = command_p3_source_q ?
-        p3_read_req_cut_s_ready : stage3_req_ready;
+        ppr_req_ready : stage3_req_ready;
     assign stage3_rsp_ready = !command_p3_source_q ?
-        weighted_ext_rsp_ready : 1'b0;
-    assign p3_read_rsp_ready = command_p3_source_q ?
         weighted_ext_rsp_ready : 1'b0;
 
     always_comb begin
@@ -1551,12 +1560,14 @@ module v5_p24_transformer_snn_core #(
         weighted_ext_rsp_position = stage3_rsp_position;
         weighted_ext_rsp_group = {1'b0, stage3_rsp_group};
         weighted_ext_rsp_spike = stage3_rsp_spike;
+        weighted_ext_rsp_spike_odd = stage3_rsp_spike_odd;
         weighted_ext_rsp_lane_valid = stage3_rsp_lane_valid;
         if (command_p3_source_q) begin
-            weighted_ext_rsp_valid = p3_read_rsp_valid;
-            weighted_ext_rsp_position = p3_read_rsp_position;
-            weighted_ext_rsp_group = {4'd0, p3_read_rsp_group};
-            weighted_ext_rsp_spike = p3_read_rsp_data;
+            weighted_ext_rsp_valid = ppr_rsp_valid;
+            weighted_ext_rsp_position = ppr_position;
+            weighted_ext_rsp_group = {4'd0, ppr_group};
+            weighted_ext_rsp_spike = ppr_even;
+            weighted_ext_rsp_spike_odd = ppr_odd;
             weighted_ext_rsp_lane_valid = 32'hffff_ffff;
         end
     end
@@ -1623,6 +1634,7 @@ module v5_p24_transformer_snn_core #(
         .external_activation_rsp_position(weighted_ext_rsp_position),
         .external_activation_rsp_group(weighted_ext_rsp_group),
         .external_activation_rsp_spike(weighted_ext_rsp_spike),
+        .external_activation_rsp_spike_odd(weighted_ext_rsp_spike_odd),
         .external_activation_rsp_lane_valid(weighted_ext_rsp_lane_valid),
         .external_activation_rsp_dw_spike(stage3_rsp_dw_spike),
         .external_activation_rsp_pe_lane_valid(

@@ -56,7 +56,7 @@ module tb_zcu102_fullchain #(
     localparam logic [31:0] CONV_BIAS_BASE = 32'h201f_c000;
     localparam logic [31:0] TRANS_WEIGHT_BASE = 32'h2020_0000;
     localparam logic [31:0] TRANS_BIAS_BASE = 32'h2080_0000;
-    localparam logic [7:0] CAMPAIGN_GENERATION = 8'h41;
+    logic [7:0] CAMPAIGN_GENERATION = 8'h41;      // a new campaign needs a new generation
 
     logic clk = 1'b0;
     logic rst_n = 1'b0;
@@ -294,7 +294,10 @@ module tb_zcu102_fullchain #(
     logic tfp_arvalid, tfp_arready, tfp_rvalid = 0, tfp_rlast = 0, tfp_rready; logic [127:0] tfp_rdata = '0;
     integer tfp_lat = 65, tfp_rate = 16, tfp_gap = 0;
     initial begin void'($value$plusargs("TF_PORT_LAT=%d", tfp_lat)); void'($value$plusargs("TF_PORT_RATE=%d", tfp_rate)); void'($value$plusargs("TF_PORT_GAP=%d", tfp_gap)); end
-    logic [7:0] tf_stream_bytes [0:16*265383-1];
+    logic [7:0] tf_stream_bytes [0:16*600000-1];
+    integer full_logit_count=0, logit_diff=0; bit free_logits=0;
+    bit rc_free = 1'b0; string switch_set = ""; initial rc_free = $test$plusargs("FREE_LOGITS") != 0;
+    logic wt_we = 1'b0; logic [9:0] wt_addr = '0; logic [127:0] wt_data = '0; logic [19:0] wt_tf_words = '0;
     logic [31:0] tfp_qa [0:7]; integer tfp_ql [0:7]; longint unsigned tfp_qt [0:7], tfp_now = 0, tfp_beats = 0, tfp_ars = 0;
     integer tfp_h = 0, tfp_t = 0, tfp_n = 0;
     assign tfp_rresp = 2'b00; assign tfp_arready = rst_n && (tfp_n < 8) && (tfp_now % 24 != 7);
@@ -314,7 +317,7 @@ module tb_zcu102_fullchain #(
             end
             if (take) begin
                 if (tfp_arsize != 4 || tfp_arburst != 1 || tfp_araddr[3:0] != 0 || int'(tfp_araddr[11:0]) + (int'(tfp_arlen)+1)*16 > 4096 ||
-                    tfp_araddr < 32'h25000000 || tfp_araddr + (32'(tfp_arlen)+1)*16 > 32'h25000000 + 16*265383) $fatal(1, "TF_PORT_ILLEGAL_BURST");
+                    tfp_araddr < 32'h25000000 || tfp_araddr + (32'(tfp_arlen)+1)*16 > 32'h25000000 + 16*32'(wt_tf_words)) $fatal(1, "TF_PORT_ILLEGAL_BURST");
                 tfp_qa[tfp_t] = tfp_araddr; tfp_ql[tfp_t] = int'(tfp_arlen) + 1; tfp_qt[tfp_t] = tfp_now + 64'(tfp_lat);
                 tfp_t = (tfp_t + 1) % 8; tfp_n = tfp_n + 1; tfp_ars = tfp_ars + 1;
             end
@@ -383,6 +386,7 @@ module tb_zcu102_fullchain #(
         .STEM_BIAS_RECORDS(2),
         .MAX_CAMPAIGN_IMAGES(PROFILE_MAX_CAMPAIGN_IMAGES)
     ) dut (
+        .weight_table_we(wt_we),.weight_table_addr(wt_addr),.weight_table_data(wt_data),.tf_stream_words(wt_tf_words),
         .winograd_layer_enable(tb_wino_mask),.wino_abl_ctrl(tb_wino_abl_ctrl),.tf_support_full_positions(1'b1),
         .clk(clk), .rst_n(rst_n), .clear(clear), .clear_ready(clear_ready),
         .start_valid(start_valid), .start_ready(start_ready),
@@ -1321,23 +1325,23 @@ module tb_zcu102_fullchain #(
                 $display( "ZCU102 result contains unknown bits");
             if (result_count >= campaign_image_count)
                 $display( "V8 distinct campaign emitted excess result");
-            if (!top1_valid || !top5_valid ||
+            if (!rc_free && (!top1_valid || !top5_valid ||
                 (result_generation != CAMPAIGN_GENERATION) ||
                 (result_image_index != result_count[7:0]) ||
                 (result_physical_context != result_count[0]) ||
                 (result_context_ordinal != result_count[0]) ||
                 (result_tag != expected_result_tag(result_count)) ||
                 (top1_index != expected_top5_index(result_count, 0)) ||
-                (top1_logit_q6 != expected_top5_logit(result_count, 0)))
+                (top1_logit_q6 != expected_top5_logit(result_count, 0))))
                 $fatal(1,"V8 distinct campaign result identity/top1 mismatch expected_image=%0d image=%0d context=%0d ordinal=%0d tag=%0d top1=%0d logit=%0d",
                     result_count, result_image_index,
                     result_physical_context, result_context_ordinal,
                     result_tag, top1_index, top1_logit_q6);
             for (integer rank=0; rank<5; rank=rank+1) begin
-                if ((top5_indices[rank*10 +: 10] !=
+                if (!rc_free && ((top5_indices[rank*10 +: 10] !=
                      expected_top5_index(result_count, rank)) ||
                     ($signed(top5_logits[rank*32 +: 32]) !=
-                     expected_top5_logit(result_count, rank)))
+                     expected_top5_logit(result_count, rank))))
                     $fatal(1,"V8 distinct campaign Top5 mismatch image=%0d rank=%0d class=%0d/%0d logit=%0d/%0d",
                         result_count, rank,
                         top5_indices[rank*10 +: 10],
@@ -1872,7 +1876,7 @@ module tb_zcu102_fullchain #(
             integer fd, count;
             fd = $fopen({asset_root,"/tf_stream.bin"}, "rb"); if (fd == 0) $fatal(1, "tf_stream.bin missing");
             count = $fread(tf_stream_bytes, fd); $fclose(fd);
-            if (count != 16*265383) $fatal(1, "tf_stream.bin size %0d", count);
+            if (count % 16 != 0) $fatal(1, "tf_stream.bin size %0d", count); wt_tf_words = 20'(count/16);
         end
 
         repeat (10) @(posedge clk);
@@ -1882,6 +1886,18 @@ module tb_zcu102_fullchain #(
         // The host normally loads its model after reset; this memory-preloaded
         // fixture must likewise wait for initialization before a soft clear.
         // Do not disable the frontend's clear-while-active assertion.
+        repeat (4200) @(posedge clk);
+        begin : load_conv_table                    // Load runtime Conv weight address table (same sequence as host AXI-Lite)
+            integer fd; logic [159:0] rec; integer nrec; nrec = 0;
+            fd = $fopen({asset_root,"/conv_table.bin"}, "rb"); if (fd == 0) $fatal(1, "conv_table.bin missing");
+            while ($fread(rec, fd) == 20) begin
+                @(negedge clk); wt_we = 1'b1; nrec++;
+                wt_addr = {rec[145:144], rec[159:152]};
+                for (integer b = 0; b < 16; b++) wt_data[b*8+:8] = rec[127-b*8-:8];
+                @(negedge clk); wt_we = 1'b0;
+            end
+            $fclose(fd); $display("WEIGHT_TABLE_LOADED records=%0d tf_words=%0d", nrec, wt_tf_words);
+        end
         repeat (4200) @(posedge clk);
         while (!clear_ready) @(posedge clk);
         @(negedge clk);
@@ -1896,6 +1912,52 @@ module tb_zcu102_fullchain #(
         @(negedge clk);
         start_valid = 1'b0;
         while (!done && !fault) @(posedge clk);
+        if (!fault && $value$plusargs("SWITCH_SET=%s", switch_set)) begin
+            $display("WEIGHT_SWITCH after=%0d results=%0d from=%s to=%s", total_cycles, result_count, asset_root, switch_set);
+            repeat (200) @(posedge clk); asset_root = switch_set; rc_free = 0; CAMPAIGN_GENERATION = 8'h42; start_nonce = start_nonce + 1; free_logits = 0; full_logit_count = 0; logit_diff = 0;
+        read_binary({asset_root,
+            "/stem_weight.bin"},
+            STEM_WEIGHT_BYTES, 4);
+        read_binary({asset_root,
+            "/stem_bias.bin"},
+            STEM_BIAS_BYTES, 5);
+        read_binary({asset_root,
+            "/conv_weight.bin"},
+            CONV_WEIGHT_BYTES, 6);
+        read_binary({asset_root,
+            "/conv_bias.bin"},
+            CONV_BIAS_BYTES, 7);
+        read_binary({asset_root,
+            "/tf_weight.bin"},
+            TRANS_WEIGHT_BYTES, 8);
+        read_binary({asset_root,
+            "/tf_bias.bin"},
+            TRANS_BIAS_BYTES, 9);
+        read_binary({asset_root,"/bpc.bin"},BPC_BYTES,10);
+        begin : load_tf_stream2
+            integer fd, count;
+            fd = $fopen({asset_root,"/tf_stream.bin"}, "rb"); if (fd == 0) $fatal(1, "tf_stream.bin missing");
+            count = $fread(tf_stream_bytes, fd); $fclose(fd);
+            if (count % 16 != 0) $fatal(1, "tf_stream.bin size %0d", count); wt_tf_words = 20'(count/16);
+        end
+
+        begin : load_conv_table2                    // Load runtime Conv weight address table (same sequence as host AXI-Lite)
+            integer fd; logic [159:0] rec; integer nrec; nrec = 0;
+            fd = $fopen({asset_root,"/conv_table.bin"}, "rb"); if (fd == 0) $fatal(1, "conv_table.bin missing");
+            while ($fread(rec, fd) == 20) begin
+                @(negedge clk); wt_we = 1'b1; nrec++;
+                wt_addr = {rec[145:144], rec[159:152]};
+                for (integer b = 0; b < 16; b++) wt_data[b*8+:8] = rec[127-b*8-:8];
+                @(negedge clk); wt_we = 1'b0;
+            end
+            $fclose(fd); $display("WEIGHT_TABLE_LOADED records=%0d tf_words=%0d", nrec, wt_tf_words);
+        end
+            repeat (100) @(posedge clk); while (!clear_ready) @(posedge clk);
+            @(negedge clk); clear = 1'b1; @(posedge clk); @(negedge clk); clear = 1'b0;
+            while (!clear_ready || !start_ready) @(posedge clk);
+            @(negedge clk); start_valid = 1'b1; @(posedge clk); @(negedge clk); start_valid = 1'b0;
+            while (!done && !fault) @(posedge clk);
+        end
         if (fault) begin
             $display(
                 "V8_DISTINCT_FAULT_BITMAP core=%0b conv=%0b handoff=%0b transformer=%0b restore=%0b shared=%0b conv_child=%0b transformer_child=%0b p3=%0b stage3=%0b",
@@ -2290,16 +2352,25 @@ module tb_zcu102_fullchain #(
         end
     end
 
+    // Time the convolution chain spends in each state, one line per visit longer than 40 clocks.
+    integer cst_t = 0; logic [5:0] cst_q = 0;
+    always @(posedge clk) if (rst_n) begin
+        cst_t <= cst_t + 1; cst_q <= dut.u_fullchain.u_conv_core.u_supervisor.chain_state;
+        if (cst_q != dut.u_fullchain.u_conv_core.u_supervisor.chain_state) begin
+            if (cst_t > 40) $display("CHAIN_STATE state=%0d end=%0d cycles=%0d", cst_q, total_cycles, cst_t); cst_t <= 0; end
+    end
     // All 1000 head logits per image, independent MATLAB fixed-point oracle.
     // Passive observation: no DUT input, VALID, READY, clock, or schedule writes.
     logic [7:0] full_logit_bytes[0:39999];
-    integer full_logit_count=0;
+    integer logit_fd=0; string logit_file;
     bit full_logit_loaded=0;
     string full_logit_asset_root;
     initial begin : load_full_logit_oracle
         integer fd,nbytes;
         if(!$value$plusargs("V5_ASSET_ROOT=%s",full_logit_asset_root))
             $fatal(1,"FULL_LOGIT_ORACLE_ASSET_ROOT");
+        free_logits=$test$plusargs("FREE_LOGITS")!=0;          // new weights without golden data: record, do not judge
+        if($value$plusargs("LOGIT_FILE=%s",logit_file)) logit_fd=$fopen(logit_file,"w");
         fd=$fopen({full_logit_asset_root,"/golden_logits_q6.bin"},"rb");
         if(fd==0)$fatal(1,"FULL_LOGIT_ORACLE_OPEN");
         nbytes=$fread(full_logit_bytes,fd);$fclose(fd);
@@ -2318,10 +2389,13 @@ module tb_zcu102_fullchain #(
                 $fatal(1,"FULL_LOGIT_ORACLE_ORDER count=%0d index=%0d",full_logit_count,dut.u_fullchain.u_transformer_core.logit_index);
             offset=4*full_logit_count;
             expected_q6=$signed({full_logit_bytes[offset+3],full_logit_bytes[offset+2],full_logit_bytes[offset+1],full_logit_bytes[offset]});
+            if(logit_fd!=0)$fwrite(logit_fd,"%0d\n",$signed(dut.u_fullchain.u_transformer_core.logit_q6));
             if($signed(dut.u_fullchain.u_transformer_core.logit_q6) !== expected_q6)
-                $fatal(1,"FULL_LOGIT_INTEGER_MISMATCH image=%0d index=%0d got=%0d expected=%0d",full_logit_count/1000,full_logit_count%1000,$signed(dut.u_fullchain.u_transformer_core.logit_q6),expected_q6);
+                if(free_logits)logit_diff++; else $fatal(1,"FULL_LOGIT_INTEGER_MISMATCH image=%0d index=%0d got=%0d expected=%0d",full_logit_count/1000,full_logit_count%1000,$signed(dut.u_fullchain.u_transformer_core.logit_q6),expected_q6);
             full_logit_count++;
-            if(full_logit_count%1000==0)
+            if(full_logit_count%1000==0 && free_logits)
+                $display("FREE_LOGITS image=%0d differ_from_original_weights=%0d",full_logit_count/1000-1,logit_diff);
+            else if(full_logit_count%1000==0)
                 $display("FULL_LOGIT_IMAGE_INTEGER_PASS image=%0d compared=1000",full_logit_count/1000-1);
         end
     end

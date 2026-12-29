@@ -34,6 +34,9 @@ module v5_p24_conv_compact_weight_axi_service #(
     // Unconnected legacy instances retain all five transformed layers.
     input  tri1 [4:0] winograd_layer_enable,
 
+    input  tri0 table_we,
+    input  tri0 [9:0] table_addr,
+    input  tri0 [127:0] table_data,
     input  logic [63:0] weight_payload_base,
     input  logic [63:0] bias_payload_base,
 
@@ -432,6 +435,7 @@ module v5_p24_conv_compact_weight_axi_service #(
         .MAX_OUTSTANDING_BURSTS(MAX_OUTSTANDING_BURSTS),
         .COUNT_W(COUNT_W)
     ) u_reader (
+        .table_we(table_we), .table_addr(table_addr), .table_data(table_data),
         .clk(clk), .rst_n(rst_n), .clear(clear),
         .cmd_valid(reader_cmd_valid), .cmd_ready(reader_cmd_ready),
         .cmd_addr(reader_cmd_addr), .cmd_beats(reader_cmd_beats),

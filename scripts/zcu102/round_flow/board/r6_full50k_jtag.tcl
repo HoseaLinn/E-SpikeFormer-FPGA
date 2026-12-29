@@ -336,19 +336,72 @@ proc run_main {argv} {
     while {([rd_u32 0xA0000004] & 1) == 0 && $g < 100000} { incr g }
     emit "SPK_EVENT phase=PL_VERIFIED version=[hex32 $ver] build=[hex32 $active_build] pl0=[hex32 $pl0] iopll=[hex32 $iopll]"
 
-    # Stage 128-bit sequential TF weight stream (tf_stream.bin @ 0x25000000) for HP1 port
-    set tfs_path "$payloads/tf_stream.bin"
-    if {[file isfile $tfs_path]} {
-        set tfs_sz [file size $tfs_path]
-        set tfs_mid [expr {($tfs_sz / 8) * 4}]
-        targets -set -nocase -filter {name =~ "PSU*"}
-        if {[rd_u32 0x25000000] != [file_u32 $tfs_path 0] ||
-            [rd_u32 [expr {0x25000000 + $tfs_mid}]] != [file_u32 $tfs_path $tfs_mid] ||
-            [rd_u32 [expr {0x25000000 + $tfs_sz - 4}]] != [file_u32 $tfs_path [expr {$tfs_sz - 4}]]} {
-            # TF_STRM_SD_STAGE
-            targets -set -nocase -filter {name =~ "*A53*0*"}
-            dow -data $tfs_path 0x25000000
+    # Stage weights & runtime Conv address table for runtime-weight bitstreams (REG_WEIGHT_MAGIC 0x260 == 0x57545231)
+    set sd_ovr_flags 0x00000006
+    if {[rd_u32 0xA0000260] == wide(0x57545231)} {
+        set sd_regions [list \
+            [list "$payloads/stem_weight.bin" 0x1F040000] \
+            [list "$payloads/stem_bias.bin"   0x1F041000] \
+            [list "$payloads/conv_weight.bin" 0x20000000] \
+            [list "$payloads/conv_bias.bin"   0x201FC000] \
+            [list "$payloads/tf_weight.bin"   0x20200000] \
+            [list "$payloads/tf_bias.bin"     0x20800000] \
+            [list "$payloads/bpc.bin"         0x24000000] \
+            [list "$payloads/tf_stream.bin"   0x25000000] \
+        ]
+        foreach r $sd_regions {
+            lassign $r rpath raddr
+            if {![file isfile $rpath]} { error "MISSING_WEIGHT:$rpath" }
+            set sz [file size $rpath]
+            set mid [expr {($sz / 8) * 4}]
             targets -set -nocase -filter {name =~ "PSU*"}
+            if {[rd_u32 $raddr] != [file_u32 $rpath 0] ||
+                [rd_u32 [expr {$raddr + $mid}]] != [file_u32 $rpath $mid] ||
+                [rd_u32 [expr {$raddr + $sz - 4}]] != [file_u32 $rpath [expr {$sz - 4}]]} {
+                targets -set -nocase -filter {name =~ "*A53*0*"}
+                dow -data $rpath [format "0x%08x" $raddr]
+                targets -set -nocase -filter {name =~ "PSU*"}
+            }
+        }
+        set conv_tbl "$payloads/conv_table.bin"
+        set tf_strm  "$payloads/tf_stream.bin"
+        if {![file isfile $conv_tbl]} { error "MISSING_RUNTIME_WEIGHT_TABLE:$conv_tbl" }
+        set wt_before [rd_u32 0xA000027C]
+        set wt_fh [open $conv_tbl rb]
+        fconfigure $wt_fh -translation binary
+        set wt_n 0
+        while {[string length [set wt_rec [read $wt_fh 20]]] == 20} {
+            binary scan $wt_rec iuiuiuiuiu wt_slot wt_d0 wt_d1 wt_d2 wt_d3
+            mwr -force 0xA0000268 [hex32 $wt_d0]
+            mwr -force 0xA000026C [hex32 $wt_d1]
+            mwr -force 0xA0000270 [hex32 $wt_d2]
+            mwr -force 0xA0000274 [hex32 $wt_d3]
+            mwr -force 0xA0000278 [hex32 $wt_slot]
+            incr wt_n
+        }
+        close $wt_fh
+        set wt_words [expr {[file size $tf_strm] / 16}]
+        mwr -force 0xA0000264 [hex32 $wt_words]
+        set wt_stored [expr {([rd_u32 0xA000027C] - $wt_before) & 0xFFFF}]
+        set wt_act [rd_u32 0xA0000264]
+        if {$wt_n != 128 || $wt_stored != $wt_n || $wt_act != $wt_words} {
+            error "RUNTIME_WEIGHT_TABLE_FAILED:n=$wt_n,stored=$wt_stored,words=$wt_act/$wt_words"
+        }
+        emit "SPK_EVENT phase=RUNTIME_WEIGHTS_LOADED records=$wt_stored tf_words=$wt_act"
+        set sd_ovr_flags 0x00000007
+    } else {
+        set tfs_path "$payloads/tf_stream.bin"
+        if {[file isfile $tfs_path]} {
+            set tfs_sz [file size $tfs_path]
+            set tfs_mid [expr {($tfs_sz / 8) * 4}]
+            targets -set -nocase -filter {name =~ "PSU*"}
+            if {[rd_u32 0x25000000] != [file_u32 $tfs_path 0] ||
+                [rd_u32 [expr {0x25000000 + $tfs_mid}]] != [file_u32 $tfs_path $tfs_mid] ||
+                [rd_u32 [expr {0x25000000 + $tfs_sz - 4}]] != [file_u32 $tfs_path [expr {$tfs_sz - 4}]]} {
+                targets -set -nocase -filter {name =~ "*A53*0*"}
+                dow -data $tfs_path 0x25000000
+                targets -set -nocase -filter {name =~ "PSU*"}
+            }
         }
     }
 
@@ -366,7 +419,7 @@ proc run_main {argv} {
     mwr -force 0x0EFF0008 $per_chunk
     mwr -force 0x0EFF000C 1
     mwr -force 0x0EFF0010 0
-    mwr -force 0x0EFF0014 0x00000006
+    mwr -force 0x0EFF0014 $sd_ovr_flags
     mwr -force 0x0EFF0018 0
     mwr -force 0x0EFF001C 0
 

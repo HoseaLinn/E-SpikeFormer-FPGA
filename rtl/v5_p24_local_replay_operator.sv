@@ -140,6 +140,7 @@ module v5_p24_local_replay_operator #(
     input  logic weight_replay_rsp_valid,
     output logic weight_replay_rsp_ready,
     input  logic [PE_COUNT*LANES*BW_W-1:0] weight_replay_rsp_weight,
+    input  tri0 [PE_COUNT*LANES*2-1:0] weight_replay_rsp_restore,
     input  logic [PE_COUNT*BW_BIAS-1:0] weight_replay_rsp_bias,
     input  logic [PE_COUNT-1:0] weight_replay_rsp_pe_mask,
     input  logic [GROUP_ADDR_W-1:0] weight_replay_rsp_group,
@@ -1027,6 +1028,8 @@ module v5_p24_local_replay_operator #(
                 .in_weight(weight_replay_rsp_weight[
                     PE_BASE*LANES*BW_W +:
                     LOCAL_PE_COUNT*LANES*BW_W]),
+                .in_weight_restore(weight_replay_rsp_restore[
+                    PE_BASE*LANES*2 +: LOCAL_PE_COUNT*LANES*2]),
                 .in_spike(spike_local_q),
                 .in_depthwise(cluster_depthwise_q[local_cluster]),
                 .in_dual_position(cluster_dual_position_q[local_cluster]),

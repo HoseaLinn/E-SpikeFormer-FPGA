@@ -314,6 +314,15 @@ module v5_p24_production_axi_lite_top #(
     // Streaming Ring-Buffer Campaign extension (0x240..0x258): enables up to
     // 65,535-image zero-bubble continuous cross-image campaigns over a bounded
     // DDR ring buffer [IMAGE_BASE .. LAST_IMAGE_BASE] gated by write credits.
+    // Run-time weights: write TABLE_DATA0..3, then TABLE_ADDR; the address write stores the record.
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_MAGIC = 'h260;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TF_WORDS = 'h264;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TABLE_DATA0 = 'h268;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TABLE_DATA1 = 'h26c;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TABLE_DATA2 = 'h270;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TABLE_DATA3 = 'h274;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TABLE_ADDR = 'h278;
+    localparam logic [AXI_CTRL_ADDR_W-1:0] REG_WEIGHT_TABLE_COUNT = 'h27c;
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_STREAM_MAGIC = 'h240;
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_STREAM_CONFIG = 'h244;
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_STREAM_WRITE_SEQ = 'h248;
@@ -323,6 +332,11 @@ module v5_p24_production_axi_lite_top #(
     localparam logic [AXI_CTRL_ADDR_W-1:0] REG_STREAM_ACCEPTED_RESULTS = 'h258;
     logic tf_support_full_positions_q;
     logic pipeline_start_tf_support_full_positions_q;
+    logic [19:0] weight_tf_words_q;
+    logic [127:0] weight_table_data_q;
+    logic [9:0] weight_table_addr_q;
+    logic weight_table_we_q;
+    logic [15:0] weight_table_count_q;  // records stored since reset
     logic [3:0] wino_abl_ctrl_q;
     logic [3:0] pipeline_start_wino_abl_ctrl_q;
     logic [5:0] f23_layer_enable_q;
@@ -1605,6 +1619,7 @@ module v5_p24_production_axi_lite_top #(
                     ((write_addr == REG_V8_WINO_ABL_CTRL) && !wino_abl_ctrl_write_valid) ||
                     (write_addr == REG_V8_WINO_ABL_ACTIVE) ||
                     ((write_addr == REG_STREAM_CONFIG) && !stream_config_write_valid) ||
+                    ((write_addr >= REG_WEIGHT_TF_WORDS) && (write_addr <= REG_WEIGHT_TABLE_ADDR) && !runtime_programming_idle) ||
                     ((write_addr == REG_STREAM_WRITE_SEQ) && !stream_write_seq_write_valid);
             end else begin
                 if (axi_aw_fire) begin
@@ -1761,6 +1776,9 @@ module v5_p24_production_axi_lite_top #(
                     REG_HP0_WINDOW_DEPTH: s_axi_rdata <= HP0_MAX_OUTSTANDING_BURSTS;
                     REG_HP0_WINDOW_PEAK: s_axi_rdata <= {23'd0, hp0_outstanding_peak_q};
                     REG_HP0_WINDOW_GT2_CYCLES: s_axi_rdata <= hp0_outstanding_gt2_cycles_q;
+                    REG_WEIGHT_MAGIC: s_axi_rdata <= 32'h5754_5231;
+                    REG_WEIGHT_TF_WORDS: s_axi_rdata <= {12'd0, weight_tf_words_q};
+                    REG_WEIGHT_TABLE_COUNT: s_axi_rdata <= {16'd0, weight_table_count_q};
                     REG_STREAM_MAGIC: s_axi_rdata <= 32'h5354_524d;
                     REG_STREAM_CONFIG: s_axi_rdata <= stream_config_programmed_value;
                     REG_STREAM_WRITE_SEQ: s_axi_rdata <= stream_write_seq_q;
@@ -1818,6 +1836,7 @@ module v5_p24_production_axi_lite_top #(
             f23_layer_enable_q <= 6'h3f;
             tf_support_full_positions_q <= 1'b1;
             wino_abl_ctrl_q <= 4'd0;
+            weight_tf_words_q <= 20'd0;     // no default: the host must load a weight set
             stream_ring_enable_q <= 1'b0;
             stream_total_images_q <= 16'd16;
             stream_write_seq_q <= 32'd0;
@@ -1875,9 +1894,26 @@ module v5_p24_production_axi_lite_top #(
                 end
                 REG_STREAM_WRITE_SEQ: if (stream_write_seq_write_valid)
                     stream_write_seq_q <= write_data;
+                REG_WEIGHT_TF_WORDS: if (runtime_programming_idle)
+                    weight_tf_words_q <= write_data[19:0];
                 default: begin end
             endcase
         end
+    end
+
+    // One Conv table record per TABLE_ADDR write, only while no campaign runs.
+    always_ff @(posedge clk) begin
+        if (write_fire) case (write_addr)
+            REG_WEIGHT_TABLE_DATA0: weight_table_data_q[31:0] <= write_data;
+            REG_WEIGHT_TABLE_DATA1: weight_table_data_q[63:32] <= write_data;
+            REG_WEIGHT_TABLE_DATA2: weight_table_data_q[95:64] <= write_data;
+            REG_WEIGHT_TABLE_DATA3: weight_table_data_q[127:96] <= write_data;
+            REG_WEIGHT_TABLE_ADDR: weight_table_addr_q <= write_data[9:0];
+            default: begin end
+        endcase
+        weight_table_we_q <= rst_n && write_fire && (write_addr == REG_WEIGHT_TABLE_ADDR) && runtime_programming_idle;
+        if (!rst_n) weight_table_count_q <= 16'd0;
+        else if (weight_table_we_q) weight_table_count_q <= weight_table_count_q + 16'd1;
     end
 
     // One-entry clear/reset command queue.  Authorization is sampled exactly
@@ -2729,6 +2765,8 @@ module v5_p24_production_axi_lite_top #(
         .winograd_layer_enable(pipeline_start_f23_layer_enable_q),
         .tf_support_full_positions(pipeline_start_tf_support_full_positions_q),
         .wino_abl_ctrl(pipeline_start_wino_abl_ctrl_q),
+        .weight_table_we(weight_table_we_q), .weight_table_addr(weight_table_addr_q),
+        .weight_table_data(weight_table_data_q), .tf_stream_words(weight_tf_words_q),
         .image_base_addr({32'd0, pipeline_start_image_base0_q}),
         .image_base_addr1({32'd0, pipeline_start_image_base1_q}),
         .batch_generation(pipeline_start_generation_q),
